@@ -1,0 +1,23 @@
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+
+# Runtime data (SQLite database, CSV snapshots, backups) — created on the server
+data/
+exports/
+*.log
+
+# Local configuration and tooling
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+.DS_Store
+
+# Test artefacts
+coverage/
+test-results/
+playwright-report/

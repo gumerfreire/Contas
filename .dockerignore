@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+**/dist
+data
+exports
+e2e
+.github
+.git
+.gitignore
+.gitattributes
+*.log
+.env
+coverage
+test-results
+playwright-report
+README.md

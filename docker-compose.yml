@@ -1,0 +1,24 @@
+services:
+  cartostracker:
+    build: .
+    image: cartostracker:latest
+    container_name: cartostracker
+    restart: unless-stopped
+    init: true
+    # This host's Docker daemon defaults to the "nvidia" runtime, but
+    # nvidia-container-runtime is not installed, so every container fails to
+    # start unless the runtime is pinned. cartostracker needs no GPU.
+    runtime: runc
+    ports:
+      # Bound to the server's loopback only. Put your HTTPS terminator in front
+      # (for example `tailscale serve --bg --https=443 http://127.0.0.1:3000`).
+      - '127.0.0.1:3000:3000'
+      # To try it from other machines on the LAN over plain HTTP instead, comment
+      # the line above and uncomment this one (no PWA install / offline launch over HTTP):
+      # - '3000:3000'
+    environment:
+      # Used for the daily SQLite backup file name. Change it if you are not in Spain.
+      TZ: ${TZ:-Europe/Madrid}
+    volumes:
+      - ./data:/app/data
+      - ./exports:/app/exports
