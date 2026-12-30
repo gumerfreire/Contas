@@ -10,7 +10,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { APP_VERSION } from '@cartostracker/shared';
+import { APP_VERSION } from '@contas/shared';
 import { ApiError, api } from '../api';
 import { SyncBadge } from '../components/SyncBadge';
 import { Button, Modal, SectionCard, Spinner, cx, inputClass } from '../components/ui';
@@ -97,7 +97,7 @@ export default function SettingsPage() {
   async function handleInstall() {
     const outcome = await promptInstall();
     if (outcome === 'accepted') {
-      setInstallMsg('¡Instalada! Ya puedes abrir Cartostracker desde tu pantalla de inicio.');
+      setInstallMsg('¡Instalada! Ya puedes abrir Contas desde tu pantalla de inicio.');
     }
   }
 
@@ -307,7 +307,7 @@ export default function SettingsPage() {
       <SectionCard title="Aplicación">
         {standalone ? (
           <p className="text-sm leading-relaxed text-slate-600">
-            Cartostracker está instalada en este dispositivo y funciona sin conexión.
+            Contas está instalada en este dispositivo y funciona sin conexión.
           </p>
         ) : (
           <>
@@ -317,7 +317,7 @@ export default function SettingsPage() {
             {canInstall ? (
               <Button className="mt-3 w-full" onClick={() => void handleInstall()}>
                 <Smartphone size={18} aria-hidden />
-                Instalar Cartostracker
+                Instalar Contas
               </Button>
             ) : (
               <p className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-sm leading-relaxed text-slate-600">
@@ -399,7 +399,7 @@ export default function SettingsPage() {
 
       <footer className="flex items-center justify-center gap-2 pb-2 pt-1 text-xs text-slate-400">
         <Users size={13} aria-hidden />
-        Cartostracker v{APP_VERSION} · Datos en tu servidor
+        Contas v{APP_VERSION} · Datos en tu servidor
       </footer>
 
       {/* Change PIN dialog */}

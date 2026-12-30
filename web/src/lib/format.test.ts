@@ -5,10 +5,12 @@ import {
   formatAmountInput,
   formatEUR,
   formatRelativeTime,
+  formatSignedEUR,
   monthName,
   monthShort,
   monthTitle,
   parseAmountToCents,
+  parseSignedAmountToCents,
   todayISO,
 } from './format';
 
@@ -35,11 +37,39 @@ describe('parseAmountToCents', () => {
   });
 });
 
+describe('parseSignedAmountToCents', () => {
+  it('accepts zero and negative opening balances as well as positive amounts', () => {
+    expect(parseSignedAmountToCents('0')).toBe(0);
+    expect(parseSignedAmountToCents('0,00')).toBe(0);
+    expect(parseSignedAmountToCents('-0')).toBe(0);
+    expect(parseSignedAmountToCents('-50,00')).toBe(-5000);
+    expect(parseSignedAmountToCents('-50')).toBe(-5000);
+    expect(parseSignedAmountToCents('−12,5')).toBe(-1250); // typographic minus
+    expect(parseSignedAmountToCents('+12,5')).toBe(1250);
+    expect(parseSignedAmountToCents('1.234,56')).toBe(123456);
+    expect(parseSignedAmountToCents(' 150 € ')).toBe(15000);
+  });
+
+  it('rejects malformed signed amounts', () => {
+    expect(parseSignedAmountToCents('')).toBeNull();
+    expect(parseSignedAmountToCents('-')).toBeNull();
+    expect(parseSignedAmountToCents('abc')).toBeNull();
+    expect(parseSignedAmountToCents('12-3')).toBeNull();
+    expect(parseSignedAmountToCents('--5')).toBeNull();
+    expect(parseSignedAmountToCents('12,345')).toBeNull();
+    expect(parseSignedAmountToCents('10000000')).toBeNull();
+  });
+});
+
 describe('formatting', () => {
   it('formats euros and input values in Spanish style', () => {
     expect(formatEUR(2350).replace(/\u00a0/g, ' ')).toBe('23,50 €');
     expect(formatAmountInput(2350)).toBe('23,50');
     expect(formatAmountInput(5)).toBe('0,05');
+    expect(formatAmountInput(-5000)).toBe('-50,00');
+    expect(formatSignedEUR(2350).replace(/\u00a0/g, ' ')).toBe('+23,50 €');
+    expect(formatSignedEUR(-2350).replace(/\u00a0/g, ' ')).toBe('−23,50 €');
+    expect(formatSignedEUR(0).replace(/\u00a0/g, ' ')).toBe('0,00 €');
   });
 
   it('handles month keys without UTC shifts', () => {

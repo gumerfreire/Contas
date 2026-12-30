@@ -1,4 +1,4 @@
-import { nameKey, type AuthResponse } from '@cartostracker/shared';
+import { LIMITS, nameKey, type AuthResponse } from '@contas/shared';
 import { refreshPending, scheduleSync } from '../sync/engine';
 import {
   createId,
@@ -9,6 +9,8 @@ import {
   setMeta,
   type CatalogRow,
   type LocalExpense,
+  type LocalIncome,
+  type LocalTransfer,
 } from './db';
 
 export interface ExpenseDraft {
@@ -90,6 +92,135 @@ export async function deleteExpense(existing: LocalExpense): Promise<void> {
   if (!memberId) throw new Error('No hay ninguna sesión activa en este dispositivo.');
   const updatedAt = nextTimestamp(existing.updatedAt);
   await db.expenses.put({
+    ...existing,
+    deletedAt: updatedAt,
+    updatedAt,
+    updatedBy: memberId,
+    _dirty: 1,
+  });
+  afterMutation();
+}
+
+/* -------------------------- incomes and transfers --------------------------- */
+
+export interface IncomeDraft {
+  amountCents: number;
+  walletId: string;
+  occurredOn: string;
+  note: string | null;
+}
+
+/** Creates or updates an income (money added to a wallet) and marks it for sync. */
+export async function saveIncome(draft: IncomeDraft, existing?: LocalIncome): Promise<string> {
+  const memberId = await getMeta('memberId');
+  if (!memberId) throw new Error('No hay ninguna sesión activa en este dispositivo.');
+  const deviceId = await getDeviceId();
+  const note = draft.note?.trim() ? draft.note.trim() : null;
+  const updatedAt = nextTimestamp(existing?.updatedAt);
+
+  let id: string;
+  if (existing) {
+    id = existing.id;
+    await db.incomes.put({
+      ...existing,
+      ...draft,
+      note,
+      updatedBy: memberId,
+      deviceId,
+      updatedAt,
+      _dirty: 1,
+    });
+  } else {
+    id = createId();
+    await db.incomes.put({
+      id,
+      ...draft,
+      note,
+      createdBy: memberId,
+      updatedBy: memberId,
+      deviceId,
+      createdAt: updatedAt,
+      updatedAt,
+      deletedAt: null,
+      _dirty: 1,
+    });
+  }
+  await setMeta('lastWalletId', draft.walletId);
+  afterMutation();
+  return id;
+}
+
+/** Marks an income as deleted (tombstone) so the wallet balance is corrected everywhere. */
+export async function deleteIncome(existing: LocalIncome): Promise<void> {
+  const memberId = await getMeta('memberId');
+  if (!memberId) throw new Error('No hay ninguna sesión activa en este dispositivo.');
+  const updatedAt = nextTimestamp(existing.updatedAt);
+  await db.incomes.put({
+    ...existing,
+    deletedAt: updatedAt,
+    updatedAt,
+    updatedBy: memberId,
+    _dirty: 1,
+  });
+  afterMutation();
+}
+
+export interface TransferDraft {
+  amountCents: number;
+  fromWalletId: string;
+  toWalletId: string;
+  occurredOn: string;
+  note: string | null;
+}
+
+/** Creates or updates a transfer between two different wallets and marks it for sync. */
+export async function saveTransfer(draft: TransferDraft, existing?: LocalTransfer): Promise<string> {
+  if (draft.fromWalletId === draft.toWalletId) {
+    throw new Error('Las carteras de origen y destino deben ser distintas.');
+  }
+  const memberId = await getMeta('memberId');
+  if (!memberId) throw new Error('No hay ninguna sesión activa en este dispositivo.');
+  const deviceId = await getDeviceId();
+  const note = draft.note?.trim() ? draft.note.trim() : null;
+  const updatedAt = nextTimestamp(existing?.updatedAt);
+
+  let id: string;
+  if (existing) {
+    id = existing.id;
+    await db.transfers.put({
+      ...existing,
+      ...draft,
+      note,
+      updatedBy: memberId,
+      deviceId,
+      updatedAt,
+      _dirty: 1,
+    });
+  } else {
+    id = createId();
+    await db.transfers.put({
+      id,
+      ...draft,
+      note,
+      createdBy: memberId,
+      updatedBy: memberId,
+      deviceId,
+      createdAt: updatedAt,
+      updatedAt,
+      deletedAt: null,
+      _dirty: 1,
+    });
+  }
+  afterMutation();
+  return id;
+}
+
+/** Marks a transfer as deleted (tombstone) so both wallet balances are corrected everywhere. */
+export async function deleteTransfer(existing: LocalTransfer): Promise<void> {
+  const memberId = await getMeta('memberId');
+  if (!memberId) throw new Error('No hay ninguna sesión activa en este dispositivo.');
+  const updatedAt = nextTimestamp(existing.updatedAt);
+  await db.transfers.put({
     ...existing,
     deletedAt: updatedAt,
     updatedAt,
@@ -215,8 +346,16 @@ export async function setSubcategoryArchived(id: string, archived: boolean): Pro
 
 /* ---------------------------------- wallets -------------------------------- */
 
-export async function addWallet(rawName: string): Promise<string> {
+function assertValidInitialBalance(cents: number): void {
+  if (!Number.isInteger(cents) || Math.abs(cents) > LIMITS.amountMaxCents) {
+    throw new Error('El saldo inicial no es válido.');
+  }
+}
+
+/** Creates a wallet with an optional opening balance (may be 0 or negative). */
+export async function addWallet(rawName: string, initialBalanceCents = 0): Promise<string> {
   const name = assertValidName(rawName);
+  assertValidInitialBalance(initialBalanceCents);
   const rows = await db.wallets.toArray();
   assertUniqueName(rows, name, null, 'Ya existe una cartera con ese nombre.');
   const now = new Date().toISOString();
@@ -226,6 +365,7 @@ export async function addWallet(rawName: string): Promise<string> {
     name,
     sortOrder: rows.reduce((max, row) => Math.max(max, row.sortOrder), -1) + 1,
     archivedAt: null,
+    initialBalanceCents,
     createdAt: now,
     updatedAt: now,
     _dirty: 1,
@@ -234,12 +374,20 @@ export async function addWallet(rawName: string): Promise<string> {
   return id;
 }
 
-export async function renameWallet(id: string, rawName: string): Promise<void> {
+/** Renames a wallet and/or changes its opening balance. */
+export async function updateWallet(id: string, rawName: string, initialBalanceCents: number): Promise<void> {
   const row = await db.wallets.get(id);
   if (!row) throw new Error('La cartera no existe.');
   const name = assertValidName(rawName);
+  assertValidInitialBalance(initialBalanceCents);
   assertUniqueName(await db.wallets.toArray(), name, id, 'Ya existe una cartera con ese nombre.');
-  await db.wallets.put({ ...row, name, updatedAt: nextTimestamp(row.updatedAt), _dirty: 1 });
+  await db.wallets.put({
+    ...row,
+    name,
+    initialBalanceCents,
+    updatedAt: nextTimestamp(row.updatedAt),
+    _dirty: 1,
+  });
   afterMutation();
 }
 

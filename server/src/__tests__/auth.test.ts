@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { AuthResponse, MeResponse, StatusResponse } from '@cartostracker/shared';
+import type { AuthResponse, MeResponse, StatusResponse } from '@contas/shared';
 import { auth, createTestApp, joinHousehold, setupHousehold, type TestContext } from './helpers';
 
 let ctx: TestContext;
@@ -16,7 +16,7 @@ describe('household setup and status', () => {
     expect(before.statusCode).toBe(200);
     const statusBefore = before.json<StatusResponse>();
     expect(statusBefore.configured).toBe(false);
-    expect(statusBefore.appName).toBe('Cartostracker');
+    expect(statusBefore.appName).toBe('Contas');
 
     await setupHousehold(ctx.app, 'Ana', '1234');
 

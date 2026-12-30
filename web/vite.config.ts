@@ -11,9 +11,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'icons/apple-touch-icon.png'],
       manifest: {
-        name: 'Cartostracker',
-        short_name: 'Cartostracker',
-        description: 'Gastos compartidos del hogar, sin conexión y sincronizados.',
+        name: 'Contas',
+        short_name: 'Contas',
+        description: 'Gastos y carteras del hogar, sin conexión y con sincronización automática.',
         lang: 'es',
         dir: 'ltr',
         start_url: '/',

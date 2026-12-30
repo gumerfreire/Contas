@@ -19,7 +19,7 @@ const app = await buildApp({ dataDir, exportsDir, webDist, logger: true });
 
 try {
   await app.listen({ port, host });
-  app.log.info(`Cartostracker escuchando en http://${host}:${port} (web: ${webDist ?? 'solo API'})`);
+  app.log.info(`Contas escuchando en http://${host}:${port} (web: ${webDist ?? 'solo API'})`);
 } catch (error) {
   app.log.error(error);
   process.exit(1);

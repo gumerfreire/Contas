@@ -1,9 +1,9 @@
 {
-  "name": "cartostracker-e2e",
+  "name": "contas-e2e",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "End-to-end checks for Cartostracker: real server + two browsers, offline mode, sync.",
+  "description": "End-to-end checks for Contas: real server + two browsers, offline mode, sync.",
   "scripts": {
     "test": "node run.mjs",
     "install-browser": "playwright install chromium"

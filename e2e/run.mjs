@@ -1,4 +1,4 @@
-// End-to-end check for Cartostracker.
+// End-to-end check for Contas.
 //
 // Spawns the built server with a throw-away data directory and drives two browser
 // contexts ("two phones") through: household creation, joining with PIN, offline
@@ -21,7 +21,7 @@ import { chromium } from 'playwright';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.E2E_PORT ?? 3199);
 const BASE = `http://localhost:${PORT}`;
-const RUN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'cartostracker-e2e-'));
+const RUN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'contas-e2e-'));
 const SHOTS = path.join(ROOT, 'e2e', 'screenshots');
 fs.mkdirSync(SHOTS, { recursive: true });
 
@@ -118,8 +118,14 @@ try {
   hook(pageA, 'A');
   await pageA.goto(BASE);
   await pageA.getByRole('heading', { name: 'Crea vuestro hogar' }).waitFor({ timeout: 10000 });
+  await pageA.getByRole('heading', { name: 'Contas', level: 1 }).waitFor({ timeout: 5000 });
+  const onboardingTitle = await pageA.title();
   await pageA.screenshot({ path: `${SHOTS}/01-onboarding.png` });
-  step('A: onboarding shows "Crea vuestro hogar" on a fresh server', true);
+  step(
+    'A: onboarding shows the app renamed to "Contas" with "Crea vuestro hogar" on a fresh server',
+    onboardingTitle === 'Contas',
+    `title: ${onboardingTitle}`,
+  );
 
   await pageA.getByLabel('Tu nombre').fill('Ana');
   await pageA.getByLabel('PIN del hogar').fill('1234');
@@ -165,9 +171,9 @@ try {
   const chartOnResumen = await pageA.getByText('Por categoría').count();
   const removedSections = await pageA.getByText(/Por miembro|Por cartera|Últimos 6 meses/).count();
   const tabNames = (await pageA.locator('nav a').allTextContents()).map((t) => t.trim());
-  const tabsInOrder = tabNames.join('|') === 'Resumen|Análisis|Ajustes';
+  const tabsInOrder = tabNames.join('|') === 'Resumen|Carteras|Análisis|Ajustes';
   step(
-    'A: Resumen has total + month list only (no charts); tabs are Resumen · Análisis · Ajustes',
+    'A: Resumen has total + month list only (no charts); tabs are Resumen · Carteras · Análisis · Ajustes',
     chartOnResumen === 0 && removedSections === 0 && tabsInOrder,
     `chart/removed sections on Resumen: ${chartOnResumen}/${removedSections}; tabs: ${tabNames.join(' · ')}`,
   );
@@ -467,6 +473,170 @@ try {
     'Análisis: export button downloads the whole selected month as gastos-YYYY-MM.csv',
     monthCsvOk,
     `${monthCsv.name} (${monthRows.length} rows)`,
+  );
+
+  /* --------------------------- Contas v2: Carteras (wallets) ----------------------------- */
+  await pageA.getByRole('navigation').getByRole('link', { name: 'Carteras' }).click();
+  await pageA.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  const carterasTotal = pageA.locator('section', { hasText: 'Total en carteras' }).first();
+  // Expenses already recorded: Efectivo 24,00 + 20,00 (previous month) = −44,00 €; Tarjeta −10,00 €; Cuenta bancaria 0,00 €.
+  await carterasTotal.getByText(/-54,00\s*€/).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Efectivo\s+-44,00\s*€/ }).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Cuenta bancaria\s+0,00\s*€/ }).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Tarjeta\s+-10,00\s*€/ }).waitFor({ timeout: 5000 });
+  await pageA.screenshot({ path: `${SHOTS}/05-carteras.png`, fullPage: true });
+  step('Carteras: list shows wallet balances from expenses (Efectivo −44,00 €, Tarjeta −10,00 €, total −54,00 €)', true);
+
+  // Income 200,00 € into Efectivo via the explicit "Añadir ingreso" button (not the + FAB).
+  await pageA.getByRole('link', { name: 'Añadir ingreso' }).click();
+  await pageA.getByRole('heading', { name: 'Nuevo ingreso', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByLabel('Importe').fill('200');
+  await pageA.getByRole('button', { name: 'Efectivo', exact: true }).click();
+  await pageA.getByLabel('Nota (opcional)').fill('Nómina');
+  await pageA.screenshot({ path: `${SHOTS}/05b-nuevo-ingreso.png`, fullPage: true });
+  await pageA.getByRole('button', { name: 'Guardar ingreso' }).click();
+  await pageA.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  await carterasTotal.getByText(/146,00\s*€/).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Efectivo\s+156,00\s*€/ }).waitFor({ timeout: 5000 });
+  step('A: income 200,00 € (Nómina) added to Efectivo → Efectivo 156,00 €, total 146,00 €', true);
+
+  // Transfer 30,00 € from Efectivo to Tarjeta: total unchanged, expense statistics unchanged.
+  await pageA.getByRole('link', { name: 'Transferir' }).click();
+  await pageA.getByRole('heading', { name: 'Nueva transferencia', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByLabel('Importe').fill('30');
+  const originGroup = pageA.getByRole('group', { name: 'Cartera de origen' });
+  const destinationGroup = pageA.getByRole('group', { name: 'Cartera de destino' });
+  await originGroup.getByRole('button', { name: 'Efectivo', exact: true }).click();
+  const originOfferedAsDestination = await destinationGroup
+    .getByRole('button', { name: 'Efectivo', exact: true })
+    .count();
+  await destinationGroup.getByRole('button', { name: 'Tarjeta', exact: true }).click();
+  await pageA.getByLabel('Nota (opcional)').fill('Ahorro');
+  // Wait for the chip state to be rendered before taking the screenshot.
+  await destinationGroup.locator('button[aria-pressed="true"]', { hasText: 'Tarjeta' }).waitFor({ timeout: 3000 });
+  await pageA.waitForTimeout(250); // let the chip colour transition finish before the screenshot
+  await pageA.screenshot({ path: `${SHOTS}/05c-nueva-transferencia.png`, fullPage: true });
+  await pageA.getByRole('button', { name: 'Guardar transferencia' }).click();
+  await pageA.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  await carterasTotal.getByText(/146,00\s*€/).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Efectivo\s+126,00\s*€/ }).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Tarjeta\s+20,00\s*€/ }).waitFor({ timeout: 5000 });
+  // The income and the transfer are queued and pushed like any other change.
+  await carterasTotal.getByText(/sin sincronizar/).waitFor({ timeout: 4000 }).catch(() => undefined);
+  await carterasTotal.getByText(/Sincronizado/).waitFor({ timeout: 10000 });
+  await pageA.getByRole('link', { name: 'Resumen' }).click();
+  await pageA.getByRole('heading', { name: 'Resumen', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByText(/34,00\s*€/).first().waitFor({ timeout: 5000 });
+  const incomeInResumen = await pageA.getByText(/Nómina|Regalo|Ahorro/).count();
+  await pageA.getByRole('navigation').getByRole('link', { name: 'Carteras' }).click();
+  await pageA.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.screenshot({ path: `${SHOTS}/05d-carteras-tras-transferencia.png`, fullPage: true });
+  step(
+    'A: transfer 30,00 € Efectivo → Tarjeta (Efectivo 126,00 €, Tarjeta 20,00 €, total 146,00 €; Resumen still 34,00 €)',
+    originOfferedAsDestination === 0 && incomeInResumen === 0,
+    `origin offered as destination: ${originOfferedAsDestination}; income/transfer leaked into Resumen: ${incomeInResumen}`,
+  );
+
+  // Wallet detail: balance breakdown + movements list.
+  await pageA.getByRole('link', { name: /Efectivo\s+126,00\s*€/ }).click();
+  await pageA.getByRole('heading', { name: 'Efectivo', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByText('Saldo actual').first().waitFor({ timeout: 5000 });
+  await pageA.getByText(/\+200,00\s*€/).first().waitFor({ timeout: 5000 });
+  await pageA.getByText(/−44,00\s*€/).first().waitFor({ timeout: 5000 });
+  await pageA.getByText(/−30,00\s*€/).first().waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Nómina/ }).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Transferencia a Tarjeta/ }).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Supermercado/ }).first().waitFor({ timeout: 5000 });
+  await pageA.screenshot({ path: `${SHOTS}/05e-cartera-detalle.png`, fullPage: true });
+  step(
+    'Carteras: Efectivo detail shows the breakdown (+200,00 ingresos, −44,00 gastos, −30,00 transferencias) and its movements',
+    true,
+  );
+
+  // Phone B pulls the income and transfer with a manual sync.
+  await pageB.getByRole('link', { name: 'Ajustes' }).click();
+  await pageB.getByRole('button', { name: 'Sincronizar ahora' }).click();
+  await pageB.getByText(/Sincronizado/).first().waitFor({ timeout: 10000 });
+  await pageB.getByRole('navigation').getByRole('link', { name: 'Carteras' }).click();
+  await pageB.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  const carterasTotalB = pageB.locator('section', { hasText: 'Total en carteras' }).first();
+  await carterasTotalB.getByText(/146,00\s*€/).waitFor({ timeout: 8000 });
+  await pageB.getByRole('link', { name: /Efectivo\s+126,00\s*€/ }).waitFor({ timeout: 5000 });
+  await pageB.getByRole('link', { name: /Tarjeta\s+20,00\s*€/ }).waitFor({ timeout: 5000 });
+  step('B: manual sync brings income + transfer → same wallet balances (total 146,00 €)', true);
+
+  // Offline income on A, then reconnect and auto-sync to B.
+  await pageA.getByRole('link', { name: 'Volver' }).click();
+  await pageA.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  await ctxA.setOffline(true);
+  await pageA.getByRole('link', { name: 'Añadir ingreso' }).click();
+  await pageA.getByRole('heading', { name: 'Nuevo ingreso', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByLabel('Importe').fill('15');
+  await pageA.getByRole('button', { name: 'Efectivo', exact: true }).click();
+  await pageA.getByLabel('Nota (opcional)').fill('Regalo');
+  await pageA.getByRole('button', { name: 'Guardar ingreso' }).click();
+  await pageA.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  await carterasTotal.getByText(/161,00\s*€/).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Efectivo\s+141,00\s*€/ }).waitFor({ timeout: 5000 });
+  await carterasTotal.getByText(/Sin conexión · 1 pendiente/).waitFor({ timeout: 8000 });
+  await pageA.screenshot({ path: `${SHOTS}/05f-carteras-offline.png`, fullPage: true });
+  step('A offline: income 15,00 € (Regalo) added offline → Efectivo 141,00 €, total 161,00 €, 1 pending', true);
+
+  await ctxA.setOffline(false);
+  await carterasTotal.getByText(/Sincronizado/).waitFor({ timeout: 15000 });
+  await pageB.getByRole('link', { name: 'Ajustes' }).click();
+  await pageB.getByRole('button', { name: 'Sincronizar ahora' }).click();
+  await pageB.getByText(/Sincronizado/).first().waitFor({ timeout: 10000 });
+  await pageB.getByRole('navigation').getByRole('link', { name: 'Carteras' }).click();
+  await pageB.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  await carterasTotalB.getByText(/161,00\s*€/).waitFor({ timeout: 8000 });
+  step('A reconnect auto-syncs the offline income; B pulls it → total 161,00 €', true);
+
+  // Edit the income (15,00 → 20,00 €) and delete the transfer from the wallet detail.
+  await pageA.getByRole('link', { name: /Efectivo\s+141,00\s*€/ }).click();
+  await pageA.getByRole('heading', { name: 'Efectivo', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByRole('link', { name: /Regalo/ }).click();
+  await pageA.getByRole('heading', { name: 'Editar ingreso', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByLabel('Importe').fill('20');
+  await pageA.getByRole('button', { name: 'Guardar cambios' }).click();
+  await pageA.getByRole('heading', { name: 'Efectivo', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByText(/146,00\s*€/).first().waitFor({ timeout: 5000 });
+
+  await pageA.getByRole('link', { name: /Transferencia a Tarjeta/ }).click();
+  await pageA.getByRole('heading', { name: 'Editar transferencia', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByRole('button', { name: 'Eliminar transferencia' }).click();
+  await pageA
+    .getByRole('dialog', { name: 'Eliminar transferencia' })
+    .getByRole('button', { name: 'Eliminar', exact: true })
+    .click();
+  await pageA.getByRole('heading', { name: 'Efectivo', level: 1 }).waitFor({ timeout: 8000 });
+  await pageA.getByText(/176,00\s*€/).first().waitFor({ timeout: 5000 });
+  const transferGoneOnA = (await pageA.getByRole('link', { name: /Transferencia a Tarjeta/ }).count()) === 0;
+  await pageA.getByRole('link', { name: 'Volver' }).click();
+  await pageA.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  await carterasTotal.getByText(/166,00\s*€/).waitFor({ timeout: 5000 });
+  await pageA.getByRole('link', { name: /Tarjeta\s+-10,00\s*€/ }).waitFor({ timeout: 5000 });
+  // Wait until the edit and the deletion have been pushed before phone B syncs.
+  await carterasTotal.getByText(/sin sincronizar/).waitFor({ timeout: 4000 }).catch(() => undefined);
+  await carterasTotal.getByText(/Sincronizado/).waitFor({ timeout: 12000 });
+  await pageA.screenshot({ path: `${SHOTS}/05g-carteras-final.png`, fullPage: true });
+  step(
+    'A: income edited 15,00 → 20,00 € and transfer deleted → Efectivo 176,00 €, Tarjeta −10,00 €, total 166,00 €',
+    transferGoneOnA,
+  );
+
+  // Phone B pulls the edit and the deletion.
+  await pageB.getByRole('link', { name: 'Ajustes' }).click();
+  await pageB.getByRole('button', { name: 'Sincronizar ahora' }).click();
+  await pageB.getByText(/Sincronizado/).first().waitFor({ timeout: 10000 });
+  await pageB.getByRole('navigation').getByRole('link', { name: 'Carteras' }).click();
+  await pageB.getByRole('heading', { name: 'Carteras', level: 1 }).waitFor({ timeout: 8000 });
+  await carterasTotalB.getByText(/166,00\s*€/).waitFor({ timeout: 8000 });
+  await pageB.getByRole('link', { name: /Efectivo\s+176,00\s*€/ }).waitFor({ timeout: 5000 });
+  await pageB.getByRole('link', { name: /Tarjeta\s+-10,00\s*€/ }).waitFor({ timeout: 5000 });
+  step(
+    'B: pulls the edited income and the deleted transfer → Efectivo 176,00 €, Tarjeta −10,00 €, total 166,00 €',
+    true,
   );
 
   /* --------------------------------- Profile rename syncs -------------------------------- */

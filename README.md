@@ -1,8 +1,9 @@
-# Cartostracker
+# Contas
 
-A small, self-hosted **household expense tracker PWA**. It installs on Android, keeps working
-with no connection at all (including opening from the home-screen icon) and syncs automatically
-with your own server when it can reach it.
+A small, self-hosted **household money tracker PWA**: expenses, wallets with real balances,
+incomes between them and transfers. It installs on Android, keeps working with no connection at
+all (including opening from the home-screen icon) and syncs automatically with your own server
+when it can reach it.
 
 Built for a Spanish-speaking household: the whole interface is in Spanish, amounts are in euros
 and the default categories/wallets are Spanish and fully editable.
@@ -11,12 +12,24 @@ and the default categories/wallets are Spanish and fully editable.
 
 - **Expenses** with amount, category, subcategory (required), date, wallet, optional note, and
   the member who entered it.
-- **Shared household ledger**: every phone sees the same expenses; each entry records who
-  created it and who last edited it. Anyone in the household can edit or delete.
+- **Carteras (wallets) with balances**: each wallet has an opening balance and its current
+  balance is computed locally as
+  `saldo inicial + ingresos − gastos + transferencias recibidas − transferencias enviadas`.
+  The **Carteras** tab shows the total and every active wallet, with two explicit actions —
+  **Añadir ingreso** and **Transferir** — instead of the "+" button (which stays for expenses).
+  Tapping a wallet opens its detail: balance breakdown and the list of its movements (expenses,
+  incomes, transfers), each one tappable to edit or delete.
+- **Incomes** (amount, wallet, date, optional note) and **transfers** (amount, origin wallet,
+  destination wallet, date, optional note; the two wallets must differ). Both sync, work offline
+  and use tombstones for deletions, exactly like expenses. They affect wallet balances only:
+  Resumen and Análisis stay expense-only, so income/transfers never distort your spending stats.
+- **Shared household ledger**: every phone sees the same data; each entry records who created
+  it and who last edited it. Anyone in the household can edit or delete.
 - **Offline-first**: the app shell is precached by a service worker and all data lives in
-  IndexedDB, so you can open the app, browse the month's list and charts, and add/edit/delete expenses
-  with no connection. Changes are queued and pushed automatically once the server is reachable
-  (on reconnect, on app resume, every 30 s while open, and with a manual "Sincronizar ahora").
+  IndexedDB, so you can open the app, browse the month's list and charts, wallets and movements,
+  and add/edit/delete anything with no connection. Changes are queued and pushed automatically
+  once the server is reachable (on reconnect, on app resume, every 30 s while open, and with a
+  manual "Sincronizar ahora").
 - **Sync**: a single `POST /api/sync` pushes the local outbox and pulls remote changes using a
   cursor. Conflicts resolve by **last write wins** per record; deletes are tombstones. If an
   edit loses, the client silently adopts the server version.
@@ -31,18 +44,20 @@ and the default categories/wallets are Spanish and fully editable.
   and an "Exportar" card at the bottom that downloads the whole selected month as
   `gastos-YYYY-MM.csv` with the same layout as the server snapshots — generated in the browser,
   so it works offline too.
-- **Navigation**: bottom bar with Resumen · Análisis · Ajustes, plus the floating "+" button for
-  a new expense. Everything is computed from the local IndexedDB data, so Análisis works offline.
+- **Navigation**: bottom bar with Resumen · Carteras · Análisis · Ajustes, plus the floating "+"
+  button for a new expense. Everything is computed from the local IndexedDB data, so the whole
+  app works offline.
 - **Settings**: profile name, sync status, install button, members, categories/subcategories,
-  wallets, change household PIN, log out of this device.
+  wallets (name, opening balance, order, archive), change household PIN, log out of this device.
 - **Readable data outside the app**: SQLite is the source of truth, and the server keeps
-  `exports/gastos-completo.csv` + one CSV per month up to date, plus a daily SQLite backup.
+  `exports/gastos-*.csv`, `exports/ingresos-*.csv` and `exports/transferencias-*.csv` up to date,
+  plus a daily SQLite backup.
 - **Household identity**: the first phone creates the household (name + PIN). Other phones join
   with a name and the same PIN; each phone remembers its member name. A member is created
   automatically the first time a name is used.
 
-Out of scope in v1: budgets, recurring expenses, CSV import, receipt photos, income tracking,
-individual passwords/roles, multiple currencies, public internet exposure.
+Out of scope: budgets, recurring expenses, CSV import, receipt photos, individual
+passwords/roles, multiple currencies, public internet exposure.
 
 ## Architecture
 
@@ -55,11 +70,14 @@ scripts/  Icon generator (sharp)
 ```
 
 - **Server** – Node 22+, Fastify 5, SQLite (`better-sqlite3`, WAL mode). Tables: `members`,
-  `sessions`, `categories`, `subcategories`, `wallets`, `expenses`, `meta`. Every syncable row
-  carries a global `seq` used by the pull cursor. The same process serves the built PWA.
+  `sessions`, `categories`, `subcategories`, `wallets` (with `initial_balance_cents`),
+  `expenses`, `incomes`, `transfers`, `meta`. Every syncable row carries a global `seq` used by
+  the pull cursor. Schema migrations run automatically on startup (v2 added the opening balance
+  and the `incomes`/`transfers` tables). The same process serves the built PWA.
 - **Web** – the UI only reads from IndexedDB (via Dexie live queries), never directly from the
   network. Each local row has a `_dirty` flag; the sync engine collects dirty rows (the
-  outbox), posts them together with the last cursor and merges the response.
+  outbox), posts them together with the last cursor and merges the response. Wallet balances are
+  derived from the local tables with a pure helper (`web/src/lib/wallets.ts`).
 - **Auth** – the household PIN is hashed with scrypt. Joining returns an opaque session token
   (stored hashed on the server, kept on the phone). The token is cached locally so the app opens
   offline; if the server later rejects it (401), a modal asks for the PIN again while unsynced
@@ -67,29 +85,42 @@ scripts/  Icon generator (sharp)
 
 ### Sync rules
 
-1. Client sends `{ cursor, deviceId, changes: { members, categories, subcategories, wallets, expenses } }`.
+1. Client sends `{ cursor, deviceId, changes: { members, categories, subcategories, wallets,
+   expenses, incomes, transfers } }`.
 2. The server applies changes in a single transaction, parents first (members → categories →
-   wallets → subcategories → expenses), comparing `updatedAt`: a row is accepted only if its
-   `updatedAt` is **strictly newer** than the stored one. Equal timestamps keep the server copy.
+   wallets → subcategories → expenses → incomes → transfers), comparing `updatedAt`: a row is
+   accepted only if its `updatedAt` is **strictly newer** than the stored one. Equal timestamps
+   keep the server copy.
 3. Every written row gets the next global `seq`. The response contains all rows with
    `seq > cursor` (including the just-accepted writes) plus the current server version of any
    row whose incoming change was rejected as stale. The new cursor is the current global `seq`.
 4. Catalog rows are only archived, never hard-deleted, so offline edits keep valid references.
    The server validates referential integrity (category, subcategory belonging to that
-   category, wallet) but ignores archive state.
-5. Expenses track `createdBy` (session member at insert), `updatedBy` (session member of the
-   last accepted write) and `deviceId`. Amounts are integer cents.
+   category, wallet on expenses/incomes, both wallets on transfers, and `from ≠ to` on
+   transfers); an invalid batch rolls back as a whole.
+5. Expenses, incomes and transfers track `createdBy` (session member at insert), `updatedBy`
+   (session member of the last accepted write) and `deviceId`. Amounts are integer cents.
+
+### Wallet balance rules
+
+- Current balance = opening balance + incomes − expenses + transfers received − transfers sent.
+- Opening balances may be `0` or negative (e.g. a credit card in debt); balances may be
+  negative and are shown in red. Editing a wallet's opening balance adjusts the balance directly
+  (it is not a movement).
+- Deleted (tombstoned) movements are ignored. Archived wallets keep their movements and can be
+  opened, but are hidden from the Carteras tab and excluded from the total.
+- Incomes and transfers never change the Resumen/Análisis totals, which only count expenses.
 
 ## Deploying on your server
 
 Requirements: Docker Engine with the Compose plugin, and an HTTPS entry point of your choice in
-front of the container (for example Tailscale Serve, as you planned). The PWA needs HTTPS with a
-trusted certificate to be installable and to run offline; plain HTTP on a LAN IP is not enough.
+front of the container (for example Tailscale Serve). The PWA needs HTTPS with a trusted
+certificate to be installable and to run offline; plain HTTP on a LAN IP is not enough.
 
 ```bash
 # 1. Get the code onto the server and go into the folder
-git clone <your-repo-url> cartostracker    # or copy this folder (no build output included)
-cd cartostracker
+git clone <your-repo-url> contas    # or copy this folder (no build output included)
+cd contas
 
 # 2. Build the image and start the container (creates ./data and ./exports on the host)
 docker compose up -d --build
@@ -98,16 +129,31 @@ docker compose up -d --build
 curl http://127.0.0.1:3000/api/health      # {"ok":true}
 ```
 
-A fresh checkout contains no data: `data/` (empty SQLite database) and `exports/` (empty CSV
-snapshot and daily backup) are created automatically on the first start, and the first phone
-that opens the app creates the household ("Crea vuestro hogar"). Those folders, `node_modules`,
-`dist`, `.env` and the E2E screenshots are git-ignored, so they never end up in the repository.
+A fresh checkout contains no data: `data/` (empty SQLite database `contas.db`) and `exports/`
+are created automatically on the first start, and the first phone that opens the app creates
+the household ("Crea vuestro hogar"). Those folders, `node_modules`, `dist`, `.env` and the E2E
+screenshots are git-ignored, so they never end up in the repository.
 
 The compose file pins `runtime: runc` for this service. That is harmless on a standard Docker
 install and needed when the daemon's default runtime is set to something unavailable (for
 example `"default-runtime": "nvidia"` without `nvidia-container-runtime` installed, which fails
-with `OCI runtime create failed ... executable file not found in $PATH`). Cartostracker needs
-no GPU.
+with `OCI runtime create failed ... executable file not found in $PATH`). Contas needs no GPU.
+
+### Upgrading from v1 (Cartostracker)
+
+- Deploy the new code the usual way (`git pull && docker compose up -d --build`) keeping the
+  same `./data` and `./exports` volumes. The old container name was `cartostracker`; the new one
+  is `contas`.
+- On startup the server looks for `data/contas.db` and, if it does not exist but the v1 file
+  `data/cartostracker.db` does, renames it (with its `-wal`/`-shm` files) to `contas.db` and
+  migrates the schema to v2. Existing wallets start with a `0,00 €` opening balance and no
+  incomes/transfers; nothing is lost. You can then edit each wallet's opening balance in
+  Ajustes → Carteras if you want to reflect what was in it before.
+- Phones that had the old PWA installed update in place the next time they open it online: the
+  icon renames to "Contas" and the local database is upgraded (Dexie v2). The internal
+  browser-storage key is deliberately kept from v1 so unsynced local changes are not lost.
+- In-app CSV exports from v1 (`gastos-*.csv`) keep working; server exports gain the new
+  `ingresos-*` and `transferencias-*` families.
 
 ### About the Docker image
 
@@ -117,12 +163,12 @@ both the API and the static PWA. `docker compose up -d --build` builds it for yo
 plain Docker commands:
 
 ```bash
-docker build -t cartostracker:latest .
+docker build -t contas:latest .
 
-docker run -d --name cartostracker --restart unless-stopped \
+docker run -d --name contas --restart unless-stopped \
   -p 127.0.0.1:3000:3000 \
   -v "$PWD/data:/app/data" -v "$PWD/exports:/app/exports" \
-  -e TZ=Europe/Madrid cartostracker:latest
+  -e TZ=Europe/Madrid contas:latest
 # add `--runtime runc` only if your daemon's default runtime is not runc (see the note above)
 ```
 
@@ -132,9 +178,9 @@ database) and `./exports` (CSV snapshots and backups). Everything else lives in 
 Building on the server is fine for a personal setup. Optionally you can build the image once on
 your machine and publish it to a registry (GitHub Container Registry, Docker Hub…), so the
 server only pulls it: run
-`docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/<your-user>/cartostracker:latest --push .`,
+`docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/<your-user>/contas:latest --push .`,
 then in `docker-compose.yml` replace `build: .` with
-`image: ghcr.io/<your-user>/cartostracker:latest` (the `runtime: runc` line stays).
+`image: ghcr.io/<your-user>/contas:latest` (the `runtime: runc` line stays).
 
 The container publishes `127.0.0.1:3000` only, so it is not reachable from outside the server
 until you put your HTTPS proxy in front of it. With Tailscale, for example:
@@ -150,11 +196,11 @@ Open that URL on a phone signed into the same tailnet, in Chrome.
 
 1. Connect the phone to Tailscale (needed the first time, and whenever the phone is away from
    home) and open the app URL in Chrome.
-2. Install it: **Ajustes → Instalar Cartostracker** if the button appears, or Chrome menu **⋮ →
+2. Install it: **Ajustes → Instalar Contas** if the button appears, or Chrome menu **⋮ →
    Instalar aplicación / Añadir a pantalla de inicio**.
 3. First phone: "Crea vuestro hogar" with your name and a household PIN (4+ characters).
 4. Other phones: open the URL, choose "Entrar en el hogar", enter your name and the PIN.
-5. After that, open Cartostracker from the home screen. It opens with no connection and queues
+5. After that, open Contas from the home screen. It opens with no connection and queues
    everything until Tailscale/the server is reachable again.
 
 ### Data, exports and backups
@@ -163,15 +209,16 @@ Host folders (bind mounts):
 
 | Host folder | Container path | Contents |
 |---|---|---|
-| `./data` | `/app/data` | `cartostracker.db` (+ WAL files) — the SQLite database |
+| `./data` | `/app/data` | `contas.db` (+ WAL files) — the SQLite database |
 | `./exports` | `/app/exports` | CSV snapshots and SQLite backups |
 
-- `exports/gastos-completo.csv` — every live expense, newest sync first reflected within ~1.5 s
-  of a sync that changed data.
-- `exports/gastos-YYYY-MM.csv` — one file per month with expenses; removed automatically when a
-  month has no expenses left.
-- `exports/backups/cartostracker-YYYY-MM-DD.db` — consistent SQLite copy (`VACUUM INTO`) created
-  at startup, refreshed hourly, one file per local day, newest 30 kept. The date uses `TZ`
+- `exports/gastos-completo.csv` + `exports/gastos-YYYY-MM.csv` — live expenses (and per month).
+- `exports/ingresos-completo.csv` + `exports/ingresos-YYYY-MM.csv` — live incomes.
+- `exports/transferencias-completo.csv` + `exports/transferencias-YYYY-MM.csv` — live transfers.
+- Snapshots are rewritten within ~1.5 s of a sync that changed data; month files with no rows
+  left are removed automatically.
+- `exports/backups/contas-YYYY-MM-DD.db` — consistent SQLite copy (`VACUUM INTO`) created at
+  startup, refreshed hourly, one file per local day, newest 30 kept. The date uses `TZ`
   (`Europe/Madrid` by default, override with `TZ=... docker compose up -d`).
 
 CSV format: UTF-8 with BOM, `;` separator, CRLF line endings and comma decimals, so it opens
@@ -180,12 +227,17 @@ directly in Spanish Excel/Calc/Sheets. Columns:
 ```
 fecha;categoria;subcategoria;cartera;importe_eur;usuario;nota;creado_por;creado_en;editado_por;actualizado_en;id
 2026-12-29;Alimentación;Supermercado;Efectivo;23,50;Ana;Compra semanal;Ana;2026-12-29T20:00:00.000Z;Ana;2026-12-29T20:00:00.000Z;…
+
+fecha;cartera;importe_eur;usuario;nota;creado_por;creado_en;editado_por;actualizado_en;id
+2026-12-01;Efectivo;1200,00;Ana;Nómina;Ana;2026-12-01T09:00:00.000Z;Ana;2026-12-01T09:00:00.000Z;…
+
+fecha;cartera_origen;cartera_destino;importe_eur;usuario;nota;creado_por;creado_en;editado_por;actualizado_en;id
+2026-12-05;Efectivo;Tarjeta;30,00;Ana;Ahorro;Ana;2026-12-05T10:00:00.000Z;Ana;2026-12-05T10:00:00.000Z;…
 ```
 
 `creado_en` / `actualizado_en` are UTC ISO timestamps. `importe_eur` uses a decimal comma.
-Deleted expenses are not exported (kept as tombstones in SQLite). To restore, stop the
-container, copy a backup over `data/cartostracker.db` (removing `-wal`/`-shm` files) and start it
-again.
+Deleted rows are not exported (kept as tombstones in SQLite). To restore, stop the container,
+copy a backup over `data/contas.db` (removing `-wal`/`-shm` files) and start it again.
 
 ### Environment variables
 
@@ -215,7 +267,7 @@ All endpoints are JSON under `/api`. Protected routes need `Authorization: Beare
 | Method & path | Auth | Description |
 |---|---|---|
 | `GET /api/health` | – | `{ ok: true }` |
-| `GET /api/status` | – | `{ configured, appName, version }` |
+| `GET /api/status` | – | `{ configured, appName, version }` (`appName: "Contas"`) |
 | `POST /api/setup` | – | Create household: `{ name, pin }` → `{ token, member }` (409 if configured) |
 | `POST /api/auth/join` | – | Join/create member: `{ name, pin }` → `{ token, member }` |
 | `POST /api/auth/logout` | ✓ | Revoke the token used |
@@ -225,7 +277,7 @@ All endpoints are JSON under `/api`. Protected routes need `Authorization: Beare
 
 Errors are `{ error: string, code: string }` (plus `issues` for validation errors), with codes
 such as `pin_incorrecto`, `demasiados_intentos`, `ya_configurado`, `sesion_invalida`,
-`referencia_invalida`, `validacion`.
+`referencia_invalida`, `transferencia_invalida`, `validacion`.
 
 ## Local development
 
@@ -251,7 +303,7 @@ Useful scripts (run from the repo root):
 |---|---|
 | `npm run build` | Builds shared → server → web (including the service worker) |
 | `npm run typecheck` | TypeScript checks for all workspaces |
-| `npm test` | Server tests (Vitest, 28 tests) + web tests (Vitest + fake-indexeddb, 22 tests) |
+| `npm test` | Server tests (Vitest, 39 tests) + web tests (Vitest + fake-indexeddb, 29 tests) |
 | `npm run test:e2e` | Builds and runs the Playwright two-phone scenario in `e2e/` |
 | `npm run icons` | Regenerates PNG/SVG icons from `scripts/generate-icons.mjs` |
 
@@ -266,27 +318,24 @@ The E2E run spawns the built server on port 3199 with a throw-away data director
 `E2E_PORT`) and drives two browser contexts through: household creation, joining, service-worker
 precache check, offline reload, offline create/edit, reconnect auto-sync, last-write-wins
 resolution, tombstone deletion, manual sync, profile rename, PIN change, expired-token re-entry,
-catalog management, logout + re-join, the Resumen list filters/search, and the Análisis tab
-(section order, legend variation vs the previous month, filters affecting only "Últimos 6
-meses", "Limpiar filtros", and a real CSV download of the whole month while a filter is
-active). Screenshots land in `e2e/screenshots/`. All 26 steps pass locally.
+catalog management, logout + re-join, the Resumen list filters/search, the Análisis tab (section
+order, legend variation vs the previous month, filters affecting only "Últimos 6 meses",
+"Limpiar filtros", and a real CSV download of the whole month while a filter is active), and
+the Carteras flow (balances from expenses, adding an income, a transfer between wallets, wallet
+detail with breakdown and movements, offline income sync, editing an income and deleting a
+transfer on one phone and seeing it on the other, with Resumen totals unaffected). Screenshots
+land in `e2e/screenshots/`. All 35 steps pass locally.
 
 ## Repository and CI
 
 Everything needed to build and deploy is tracked in Git; `.gitignore` keeps out dependencies,
 build output, runtime data and local config (see the list in "Deploying on your server").
-The initial commit is already created on branch `main`; to publish it:
-
-```bash
-git remote add origin <your-repo-url>
-git push -u origin main
-```
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
 - **test**: `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, then the Playwright
   end-to-end scenario (`e2e/`, with Chromium installed on the runner).
-- **docker**: `docker build -t cartostracker:ci .` to confirm the image still builds.
+- **docker**: `docker build -t contas:ci .` to confirm the image still builds.
 
 The E2E job is the slowest one; if you want faster feedback while developing you can delete it
 from the workflow or gate it with `if:` conditions.
@@ -302,9 +351,13 @@ from the workflow or gate it with `if:` conditions.
 - **Background sync while the app is fully closed** is not implemented; queued changes sync as
   soon as the app is opened again (or is already open in the background and resume/reconnect
   events fire).
-- **Archiving** categories, subcategories and wallets hides them from the expense form but keeps
-  them valid on old expenses and during sync. Duplicate names are rejected case-insensitively.
-- **Single currency** EUR, amounts stored as integer cents, max 9.999.999,99 €.
+- **Incomes and transfers** only affect wallet balances. Resumen and Análisis (and their CSV
+  export) remain expense-only; there is no income/expense netting or budgeting yet.
+- **Archiving** categories, subcategories and wallets hides them from the pickers (and archived
+  wallets from the Carteras tab and total) but keeps them valid on old movements and during
+  sync. Duplicate names are rejected case-insensitively.
+- **Single currency** EUR, amounts stored as integer cents, max 9.999.999,99 € (opening balances
+  may also be negative, down to −9.999.999,99 €).
 - **Backup retention** is 30 daily files; CSV snapshots are regenerated from live data on every
   sync that changed something.
 - The container runs as root so bind-mounted `./data` and `./exports` work without UID mapping.

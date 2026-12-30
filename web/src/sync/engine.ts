@@ -1,4 +1,4 @@
-import type { SyncChanges, SyncRequest, SyncResponse } from '@cartostracker/shared';
+import type { SyncChanges, SyncRequest, SyncResponse } from '@contas/shared';
 import type { Table } from 'dexie';
 import { ApiError, api } from '../api';
 import { db, getDeviceId, getMeta } from '../db/db';
@@ -58,14 +58,16 @@ export function scheduleSync(delayMs = 700): void {
 
 /** Recomputes the pending-changes counter from IndexedDB and publishes it. */
 export async function refreshPending(): Promise<number> {
-  const [expenses, categories, subcategories, wallets, members] = await Promise.all([
+  const counts = await Promise.all([
     db.expenses.where('_dirty').equals(1).count(),
+    db.incomes.where('_dirty').equals(1).count(),
+    db.transfers.where('_dirty').equals(1).count(),
     db.categories.where('_dirty').equals(1).count(),
     db.subcategories.where('_dirty').equals(1).count(),
     db.wallets.where('_dirty').equals(1).count(),
     db.members.where('_dirty').equals(1).count(),
   ]);
-  const pending = expenses + categories + subcategories + wallets + members;
+  const pending = counts.reduce((sum, count) => sum + count, 0);
   if (state.pending !== pending) setState({ pending });
   return pending;
 }
@@ -76,8 +78,10 @@ function stripDirty<T extends { _dirty: 0 | 1 }>(row: T): Omit<T, '_dirty'> {
 }
 
 export async function collectDirtyChanges(): Promise<SyncChanges> {
-  const [expenses, categories, subcategories, wallets, members] = await Promise.all([
+  const [expenses, incomes, transfers, categories, subcategories, wallets, members] = await Promise.all([
     db.expenses.where('_dirty').equals(1).toArray(),
+    db.incomes.where('_dirty').equals(1).toArray(),
+    db.transfers.where('_dirty').equals(1).toArray(),
     db.categories.where('_dirty').equals(1).toArray(),
     db.subcategories.where('_dirty').equals(1).toArray(),
     db.wallets.where('_dirty').equals(1).toArray(),
@@ -85,6 +89,8 @@ export async function collectDirtyChanges(): Promise<SyncChanges> {
   ]);
   return {
     expenses: expenses.map(stripDirty),
+    incomes: incomes.map(stripDirty),
+    transfers: transfers.map(stripDirty),
     categories: categories.map(stripDirty),
     subcategories: subcategories.map(stripDirty),
     wallets: wallets.map(stripDirty),
@@ -112,13 +118,24 @@ async function mergeTable<T extends { id: string; updatedAt: string; _dirty: 0 |
 export async function applySyncResponse(response: SyncResponse): Promise<void> {
   await db.transaction(
     'rw',
-    [db.members, db.categories, db.subcategories, db.wallets, db.expenses, db.meta],
+    [
+      db.members,
+      db.categories,
+      db.subcategories,
+      db.wallets,
+      db.expenses,
+      db.incomes,
+      db.transfers,
+      db.meta,
+    ],
     async () => {
       await mergeTable(db.members, response.changes.members);
       await mergeTable(db.categories, response.changes.categories);
       await mergeTable(db.subcategories, response.changes.subcategories);
       await mergeTable(db.wallets, response.changes.wallets);
       await mergeTable(db.expenses, response.changes.expenses);
+      await mergeTable(db.incomes, response.changes.incomes);
+      await mergeTable(db.transfers, response.changes.transfers);
       await db.meta.put({ key: 'cursor', value: String(response.cursor) });
       await db.meta.put({ key: 'lastSyncAt', value: response.now });
     },

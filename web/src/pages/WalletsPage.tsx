@@ -1,27 +1,12 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import {
-  Archive,
-  ArchiveRestore,
-  ArrowDown,
-  ArrowUp,
-  Pencil,
-  Plus,
-  Wallet,
-} from 'lucide-react';
-import { PageHeader, PromptDialog, Spinner, cx } from '../components/ui';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Pencil, Plus, Wallet } from 'lucide-react';
+import { Button, Modal, PageHeader, Spinner, cx, inputClass } from '../components/ui';
 import { useCatalog } from '../db/hooks';
 import type { LocalWallet } from '../db/db';
-import {
-  addWallet,
-  renameWallet,
-  reorderCatalog,
-  setWalletArchived,
-} from '../db/repo';
+import { addWallet, reorderCatalog, setWalletArchived, updateWallet } from '../db/repo';
+import { formatAmountInput, parseSignedAmountToCents } from '../lib/format';
 
-type PromptState =
-  | { kind: 'add' }
-  | { kind: 'rename'; id: string; initial: string }
-  | null;
+type DialogState = { kind: 'add' } | { kind: 'edit'; wallet: LocalWallet } | null;
 
 function byOrder(a: LocalWallet, b: LocalWallet): number {
   return a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'es');
@@ -57,29 +42,110 @@ function IconBtn({
   );
 }
 
+/** Add/edit dialog: a wallet has a name and an opening balance (which may be 0 or negative). */
+function WalletDialog({
+  state,
+  onSave,
+  onClose,
+}: {
+  state: DialogState;
+  onSave: (name: string, initialBalanceCents: number) => Promise<void>;
+  onClose: () => void;
+}) {
+  const wallet = state?.kind === 'edit' ? state.wallet : null;
+  const [name, setName] = useState(wallet?.name ?? '');
+  const [initial, setInitial] = useState(wallet ? formatAmountInput(wallet.initialBalanceCents) : '0');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError('El nombre es obligatorio.');
+      return;
+    }
+    const cents = parseSignedAmountToCents(initial.trim() === '' ? '0' : initial);
+    if (cents === null) {
+      setError('El saldo inicial no es válido. Usa por ejemplo 0, 150,00 o -50,00.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onSave(trimmed, cents);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo guardar la cartera.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={state !== null}
+      onClose={busy ? () => undefined : onClose}
+      title={state?.kind === 'edit' ? 'Editar cartera' : 'Nueva cartera'}
+      dismissible={!busy}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3">
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-semibold text-slate-700">Nombre</span>
+          <input
+            className={inputClass}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Bizum, Ahorros…"
+            maxLength={40}
+            autoFocus
+            autoComplete="off"
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-semibold text-slate-700">Saldo inicial (€)</span>
+          <input
+            className={inputClass}
+            value={initial}
+            onChange={(event) => setInitial(event.target.value)}
+            placeholder="0,00"
+            inputMode="decimal"
+            maxLength={14}
+            autoComplete="off"
+          />
+          <span className="mt-1 block text-xs leading-relaxed text-slate-500">
+            Lo que había en la cartera antes de empezar a apuntar movimientos. Puede ser 0 o
+            negativo (por ejemplo, una tarjeta con deuda).
+          </span>
+        </label>
+        {error && (
+          <p role="alert" className="text-sm font-medium text-red-600">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            Cancelar
+          </Button>
+          <Button type="submit" disabled={busy}>
+            {busy ? 'Guardando…' : 'Guardar'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export default function WalletsPage() {
   const catalog = useCatalog();
   const [showArchived, setShowArchived] = useState(false);
-  const [prompt, setPrompt] = useState<PromptState>(null);
+  const [dialog, setDialog] = useState<DialogState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const promptConfig = useMemo(() => {
-    if (!prompt) return null;
-    if (prompt.kind === 'add') {
-      return { key: 'add-wallet', title: 'Nueva cartera', initialValue: '', confirmLabel: 'Añadir' };
-    }
-    return {
-      key: `rename-wallet-${prompt.id}`,
-      title: 'Renombrar cartera',
-      initialValue: prompt.initial,
-      confirmLabel: 'Guardar',
-    };
-  }, [prompt]);
-
-  async function handlePromptSave(value: string) {
-    if (!prompt) return;
-    if (prompt.kind === 'add') await addWallet(value);
-    else await renameWallet(prompt.id, value);
+  async function handleSave(name: string, initialBalanceCents: number) {
+    if (dialog?.kind === 'edit') await updateWallet(dialog.wallet.id, name, initialBalanceCents);
+    else await addWallet(name, initialBalanceCents);
   }
 
   async function run(action: () => Promise<void>) {
@@ -124,7 +190,9 @@ export default function WalletsPage() {
       <PageHeader title="Carteras" backTo="/ajustes" />
 
       <p className="mb-3 text-sm leading-relaxed text-slate-500">
-        Las carteras son etiquetas para saber con qué pagaste: efectivo, cuenta bancaria, tarjeta…
+        El saldo de cada cartera es su saldo inicial más los ingresos, menos los gastos y las
+        transferencias. Las archivadas dejan de aparecer en la pestaña Carteras, pero conservan
+        sus movimientos.
       </p>
 
       <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-sm">
@@ -151,7 +219,7 @@ export default function WalletsPage() {
 
       <button
         type="button"
-        onClick={() => setPrompt({ kind: 'add' })}
+        onClick={() => setDialog({ kind: 'add' })}
         className="mb-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-teal-300 bg-teal-50/60 py-3 text-sm font-semibold text-teal-700 active:bg-teal-50"
       >
         <Plus size={18} aria-hidden />
@@ -187,8 +255,12 @@ export default function WalletsPage() {
               >
                 {wallet.name}
               </p>
-              {wallet.archivedAt && (
+              {wallet.archivedAt ? (
                 <p className="text-[11px] font-medium text-amber-600">Archivada</p>
+              ) : (
+                <p className="truncate text-[11px] text-slate-500">
+                  Saldo inicial {formatAmountInput(wallet.initialBalanceCents)} €
+                </p>
               )}
             </div>
             <IconBtn label="Subir cartera" disabled={index === 0} onClick={() => void move(wallet.id, -1)}>
@@ -202,8 +274,8 @@ export default function WalletsPage() {
               <ArrowDown size={16} aria-hidden />
             </IconBtn>
             <IconBtn
-              label="Renombrar cartera"
-              onClick={() => setPrompt({ kind: 'rename', id: wallet.id, initial: wallet.name })}
+              label="Editar cartera"
+              onClick={() => setDialog({ kind: 'edit', wallet })}
             >
               <Pencil size={16} aria-hidden />
             </IconBtn>
@@ -228,18 +300,12 @@ export default function WalletsPage() {
         )}
       </div>
 
-      {promptConfig && (
-        <PromptDialog
-          key={promptConfig.key}
-          open
-          title={promptConfig.title}
-          label="Nombre de la cartera"
-          placeholder="Bizum, Ahorros…"
-          initialValue={promptConfig.initialValue}
-          confirmLabel={promptConfig.confirmLabel}
-          maxLength={40}
-          onSave={handlePromptSave}
-          onClose={() => setPrompt(null)}
+      {dialog && (
+        <WalletDialog
+          key={dialog.kind === 'edit' ? `edit-${dialog.wallet.id}` : 'add'}
+          state={dialog}
+          onSave={handleSave}
+          onClose={() => setDialog(null)}
         />
       )}
     </div>

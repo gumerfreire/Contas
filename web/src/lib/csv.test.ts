@@ -48,8 +48,8 @@ const catalog: CsvCatalog = {
     },
   ],
   wallets: [
-    { id: 'wal-cash', name: 'Efectivo', sortOrder: 0, archivedAt: null, createdAt: T0, updatedAt: T0, _dirty: 0 },
-    { id: 'wal-card', name: 'Tarjeta', sortOrder: 1, archivedAt: null, createdAt: T0, updatedAt: T0, _dirty: 0 },
+    { id: 'wal-cash', name: 'Efectivo', sortOrder: 0, archivedAt: null, initialBalanceCents: 0, createdAt: T0, updatedAt: T0, _dirty: 0 },
+    { id: 'wal-card', name: 'Tarjeta', sortOrder: 1, archivedAt: null, initialBalanceCents: 0, createdAt: T0, updatedAt: T0, _dirty: 0 },
   ],
   members: [
     { id: 'ana', name: 'Ana', nameKey: 'ana', createdAt: T0, updatedAt: T0, _dirty: 0 },

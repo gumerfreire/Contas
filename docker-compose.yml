@@ -1,13 +1,13 @@
 services:
-  cartostracker:
+  contas:
     build: .
-    image: cartostracker:latest
-    container_name: cartostracker
+    image: contas:latest
+    container_name: contas
     restart: unless-stopped
     init: true
     # This host's Docker daemon defaults to the "nvidia" runtime, but
     # nvidia-container-runtime is not installed, so every container fails to
-    # start unless the runtime is pinned. cartostracker needs no GPU.
+    # start unless the runtime is pinned. Contas needs no GPU.
     runtime: runc
     ports:
       # Bound to the server's loopback only. Put your HTTPS terminator in front

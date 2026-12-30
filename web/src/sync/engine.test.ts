@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SyncRequest, SyncResponse, WireExpense } from '@cartostracker/shared';
+import type { SyncRequest, SyncResponse, WireExpense } from '@contas/shared';
 import {
   db,
   getMeta,
@@ -8,7 +8,15 @@ import {
   type LocalExpense,
   type LocalMember,
 } from '../db/db';
-import { addCategory, addSubcategory, deleteExpense, saveExpense } from '../db/repo';
+import {
+  addCategory,
+  addSubcategory,
+  deleteExpense,
+  saveExpense,
+  saveIncome,
+  saveTransfer,
+  updateWallet,
+} from '../db/repo';
 import { collectDirtyChanges, getSyncState, refreshPending, resetSyncState, syncNow } from './engine';
 
 const ANA_ID = '11111111-1111-4111-8111-111111111111';
@@ -16,6 +24,7 @@ const LUIS_ID = '22222222-2222-4222-8222-222222222222';
 const CAT_ID = '33333333-3333-4333-8333-333333333333';
 const SUB_ID = '44444444-4444-4444-8444-444444444444';
 const WAL_ID = '55555555-5555-4555-8555-555555555555';
+const WAL2_ID = '55555555-5555-4555-8555-555555555556';
 const EXP_ID = '66666666-6666-4666-8666-666666666666';
 const T0 = '2026-01-01T00:00:00.000Z';
 
@@ -27,7 +36,15 @@ function emptyResponse(overrides: Partial<SyncResponse> = {}): SyncResponse {
   return {
     cursor: 10,
     now: '2026-12-29T20:00:00.000Z',
-    changes: { members: [], categories: [], subcategories: [], wallets: [], expenses: [] },
+    changes: {
+      members: [],
+      categories: [],
+      subcategories: [],
+      wallets: [],
+      expenses: [],
+      incomes: [],
+      transfers: [],
+    },
     ...overrides,
   };
 }
@@ -80,15 +97,28 @@ async function seedBase(): Promise<void> {
     updatedAt: T0,
     _dirty: 0,
   });
-  await db.wallets.put({
-    id: WAL_ID,
-    name: 'Efectivo',
-    sortOrder: 0,
-    archivedAt: null,
-    createdAt: T0,
-    updatedAt: T0,
-    _dirty: 0,
-  });
+  await db.wallets.bulkPut([
+    {
+      id: WAL_ID,
+      name: 'Efectivo',
+      sortOrder: 0,
+      archivedAt: null,
+      initialBalanceCents: 0,
+      createdAt: T0,
+      updatedAt: T0,
+      _dirty: 0,
+    },
+    {
+      id: WAL2_ID,
+      name: 'Tarjeta',
+      sortOrder: 1,
+      archivedAt: null,
+      initialBalanceCents: 0,
+      createdAt: T0,
+      updatedAt: T0,
+      _dirty: 0,
+    },
+  ]);
   await db.meta.bulkPut([
     { key: 'token', value: 'token-ana' },
     { key: 'memberId', value: ANA_ID },
@@ -133,10 +163,7 @@ describe('sync engine', () => {
         emptyResponse({
           cursor: 12,
           changes: {
-            members: [],
-            categories: [],
-            subcategories: [],
-            wallets: [],
+            ...emptyResponse().changes,
             expenses: [{ ...wire, note: 'Pan', updatedBy: ANA_ID }],
           },
         }),
@@ -362,6 +389,89 @@ describe('sync engine', () => {
     expect(await refreshPending()).toBe(4);
   });
 
+  it('syncs incomes, transfers and wallet opening balances through the same outbox', async () => {
+    const incomeId = await saveIncome({
+      amountCents: 5000,
+      walletId: WAL_ID,
+      occurredOn: '2026-12-29',
+      note: '  Nómina  ',
+    });
+    const transferId = await saveTransfer({
+      amountCents: 2000,
+      fromWalletId: WAL_ID,
+      toWalletId: WAL2_ID,
+      occurredOn: '2026-12-29',
+      note: 'Ahorro',
+    });
+    await updateWallet(WAL_ID, 'Efectivo', 10000);
+
+    // A transfer to the same wallet is rejected locally before reaching the outbox.
+    await expect(
+      saveTransfer({
+        amountCents: 100,
+        fromWalletId: WAL_ID,
+        toWalletId: WAL_ID,
+        occurredOn: '2026-12-29',
+        note: null,
+      }),
+    ).rejects.toThrow(/distintas/);
+
+    const changes = await collectDirtyChanges();
+    expect(changes.incomes).toEqual([
+      expect.objectContaining({
+        id: incomeId,
+        amountCents: 5000,
+        walletId: WAL_ID,
+        occurredOn: '2026-12-29',
+        note: 'Nómina',
+        createdBy: ANA_ID,
+        updatedBy: ANA_ID,
+        deletedAt: null,
+      }),
+    ]);
+    expect(changes.incomes?.[0]).not.toHaveProperty('_dirty');
+    expect(changes.transfers).toEqual([
+      expect.objectContaining({
+        id: transferId,
+        amountCents: 2000,
+        fromWalletId: WAL_ID,
+        toWalletId: WAL2_ID,
+        note: 'Ahorro',
+      }),
+    ]);
+    expect(changes.transfers?.[0]).not.toHaveProperty('_dirty');
+    expect(changes.wallets).toEqual([
+      expect.objectContaining({ id: WAL_ID, name: 'Efectivo', initialBalanceCents: 10000 }),
+    ]);
+    expect(await refreshPending()).toBe(3);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as SyncRequest;
+        return jsonResponse(
+          emptyResponse({
+            cursor: 15,
+            changes: {
+              ...emptyResponse().changes,
+              incomes: body.changes.incomes ?? [],
+              transfers: body.changes.transfers ?? [],
+              wallets: body.changes.wallets ?? [],
+            },
+          }),
+        );
+      }),
+    );
+
+    expect(await syncNow()).toBe(true);
+    expect((await db.incomes.get(incomeId))?._dirty).toBe(0);
+    expect((await db.transfers.get(transferId))?._dirty).toBe(0);
+    expect((await db.wallets.get(WAL_ID))?._dirty).toBe(0);
+    expect((await db.wallets.get(WAL_ID))?.initialBalanceCents).toBe(10000);
+    expect(getSyncState().pending).toBe(0);
+    expect(await getMeta('cursor')).toBe('15');
+  });
+
   it('does nothing when there is no session token', async () => {
     await db.meta.delete('token');
     const fetchMock = vi.fn();
@@ -385,6 +495,8 @@ describe('sync engine', () => {
     expect(received!.cursor).toBe(42);
     expect(received!.changes).toEqual({
       expenses: [],
+      incomes: [],
+      transfers: [],
       categories: [],
       subcategories: [],
       wallets: [],

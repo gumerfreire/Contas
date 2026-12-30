@@ -9,7 +9,9 @@ import {
   type SyncRequest,
   type SyncResponse,
   type WireExpense,
-} from '@cartostracker/shared';
+  type WireIncome,
+  type WireTransfer,
+} from '@contas/shared';
 import { buildApp } from '../app';
 
 export interface TestContext {
@@ -21,7 +23,7 @@ export interface TestContext {
 }
 
 export async function createTestApp(exportDebounceMs = 5): Promise<TestContext> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartostracker-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'contas-test-'));
   const dataDir = path.join(dir, 'data');
   const exportsDir = path.join(dir, 'exports');
   const app = await buildApp({ dataDir, exportsDir, webDist: null, logger: false, exportDebounceMs });
@@ -91,6 +93,9 @@ export interface Catalog {
   subcategoryName: string;
   walletId: string;
   walletName: string;
+  /** Second preset wallet (Tarjeta), handy for transfer tests. */
+  secondWalletId: string;
+  secondWalletName: string;
 }
 
 export function pickCatalog(res: SyncResponse): Catalog {
@@ -102,6 +107,8 @@ export function pickCatalog(res: SyncResponse): Catalog {
   if (!subcategory) throw new Error('missing preset subcategory Supermercado');
   const wallet = res.changes.wallets.find((w) => w.name === 'Efectivo');
   if (!wallet) throw new Error('missing preset wallet Efectivo');
+  const secondWallet = res.changes.wallets.find((w) => w.name === 'Tarjeta');
+  if (!secondWallet) throw new Error('missing preset wallet Tarjeta');
   return {
     categoryId: category.id,
     categoryName: category.name,
@@ -109,6 +116,8 @@ export function pickCatalog(res: SyncResponse): Catalog {
     subcategoryName: subcategory.name,
     walletId: wallet.id,
     walletName: wallet.name,
+    secondWalletId: secondWallet.id,
+    secondWalletName: secondWallet.name,
   };
 }
 
@@ -131,6 +140,51 @@ export function makeExpense(
     subcategoryId: catalog.subcategoryId,
     walletId: catalog.walletId,
     spentOn: '2026-12-29',
+    note: null,
+    createdBy: memberId,
+    updatedBy: memberId,
+    deviceId: 'device-test-0001',
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+export function makeIncome(
+  memberId: string,
+  catalog: Catalog,
+  overrides: Partial<WireIncome> = {},
+): WireIncome {
+  const now = new Date().toISOString();
+  return {
+    id: uid(),
+    amountCents: 5000,
+    walletId: catalog.walletId,
+    occurredOn: '2026-12-29',
+    note: null,
+    createdBy: memberId,
+    updatedBy: memberId,
+    deviceId: 'device-test-0001',
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+export function makeTransfer(
+  memberId: string,
+  catalog: Catalog,
+  overrides: Partial<WireTransfer> = {},
+): WireTransfer {
+  const now = new Date().toISOString();
+  return {
+    id: uid(),
+    amountCents: 2000,
+    fromWalletId: catalog.walletId,
+    toWalletId: catalog.secondWalletId,
+    occurredOn: '2026-12-29',
     note: null,
     createdBy: memberId,
     updatedBy: memberId,

@@ -5,12 +5,16 @@ import type {
   SyncResponse,
   WireCategory,
   WireExpense,
+  WireIncome,
   WireSubcategory,
+  WireTransfer,
   WireWallet,
-} from '@cartostracker/shared';
+} from '@contas/shared';
 import {
   createTestApp,
   makeExpense,
+  makeIncome,
+  makeTransfer,
   pickCatalog,
   rawSync,
   setupHousehold,
@@ -295,6 +299,7 @@ describe('expense sync', () => {
       name: 'Bizum',
       sortOrder: 5,
       archivedAt: null,
+      initialBalanceCents: 0,
       createdAt: now,
       updatedAt: now,
     };
@@ -447,5 +452,301 @@ describe('member and catalog edits', () => {
       name: 'Ocio',
       archivedAt: null,
     });
+  });
+});
+
+describe('wallets with opening balance, incomes and transfers (v2)', () => {
+  it('initial pull includes empty incomes/transfers and zero opening balances', () => {
+    expect(anaSnapshot.changes.incomes).toEqual([]);
+    expect(anaSnapshot.changes.transfers).toEqual([]);
+    expect(anaSnapshot.changes.wallets.every((w) => w.initialBalanceCents === 0)).toBe(true);
+  });
+
+  it('syncs wallet opening balances with last write wins', async () => {
+    const efectivo = anaSnapshot.changes.wallets.find((w) => w.name === 'Efectivo')!;
+    const updated: WireWallet = { ...efectivo, initialBalanceCents: -1550, updatedAt: iso(1000) };
+    const push = await sync(ctx.app, ana.token, {
+      cursor: anaSnapshot.cursor,
+      deviceId: 'device-ana-0001',
+      changes: { wallets: [updated] },
+    });
+    expect(push.changes.wallets.find((w) => w.id === efectivo.id)?.initialBalanceCents).toBe(-1550);
+
+    const luisView = await sync(ctx.app, luis.token, {
+      cursor: luisSnapshot.cursor,
+      deviceId: 'device-luis-0001',
+    });
+    expect(luisView.changes.wallets.find((w) => w.id === efectivo.id)?.initialBalanceCents).toBe(-1550);
+
+    // A stale update (older timestamp) is rejected and the server version comes back.
+    const stale: WireWallet = { ...efectivo, initialBalanceCents: 9999, updatedAt: iso(-60_000) };
+    const stalePush = await sync(ctx.app, luis.token, {
+      cursor: luisView.cursor,
+      deviceId: 'device-luis-0001',
+      changes: { wallets: [stale] },
+    });
+    expect(stalePush.changes.wallets.find((w) => w.id === efectivo.id)?.initialBalanceCents).toBe(-1550);
+  });
+
+  it('accepts incomes and transfers from one device and returns them to others', async () => {
+    const income = makeIncome(ana.member.id, catalog, {
+      amountCents: 120000,
+      note: '  Nómina  ',
+      updatedBy: luis.member.id, // server must attribute the write to the session member
+    });
+    const transfer = makeTransfer(ana.member.id, catalog, { amountCents: 3000, note: 'Ahorro' });
+    const push = await sync(ctx.app, ana.token, {
+      cursor: anaSnapshot.cursor,
+      deviceId: 'device-ana-0001',
+      changes: { incomes: [income], transfers: [transfer] },
+    });
+    const storedIncome = push.changes.incomes[0]!;
+    expect(storedIncome).toMatchObject({
+      id: income.id,
+      amountCents: 120000,
+      walletId: catalog.walletId,
+      occurredOn: '2026-12-29',
+      note: 'Nómina',
+      createdBy: ana.member.id,
+      updatedBy: ana.member.id,
+      deviceId: 'device-ana-0001',
+      deletedAt: null,
+    });
+    const storedTransfer = push.changes.transfers[0]!;
+    expect(storedTransfer).toMatchObject({
+      id: transfer.id,
+      amountCents: 3000,
+      fromWalletId: catalog.walletId,
+      toWalletId: catalog.secondWalletId,
+      note: 'Ahorro',
+      createdBy: ana.member.id,
+      updatedBy: ana.member.id,
+      deviceId: 'device-ana-0001',
+    });
+
+    const luisView = await sync(ctx.app, luis.token, {
+      cursor: luisSnapshot.cursor,
+      deviceId: 'device-luis-0001',
+    });
+    expect(luisView.changes.incomes).toEqual([storedIncome]);
+    expect(luisView.changes.transfers).toEqual([storedTransfer]);
+  });
+
+  it('resolves income and transfer edits by last write wins and syncs tombstones', async () => {
+    const income = makeIncome(ana.member.id, catalog, { updatedAt: iso(-9000), amountCents: 5000 });
+    const transfer = makeTransfer(ana.member.id, catalog, { updatedAt: iso(-9000), amountCents: 2000 });
+    await sync(ctx.app, ana.token, {
+      cursor: anaSnapshot.cursor,
+      deviceId: 'device-ana-0001',
+      changes: { incomes: [income], transfers: [transfer] },
+    });
+    const luisView = await sync(ctx.app, luis.token, {
+      cursor: luisSnapshot.cursor,
+      deviceId: 'device-luis-0001',
+    });
+
+    // Luis edits both with the newest timestamps.
+    const newerIncome: WireIncome = {
+      ...income,
+      amountCents: 6000,
+      updatedBy: luis.member.id,
+      updatedAt: iso(-1000),
+    };
+    const newerTransfer: WireTransfer = {
+      ...transfer,
+      amountCents: 2500,
+      fromWalletId: catalog.secondWalletId,
+      toWalletId: catalog.walletId,
+      updatedBy: luis.member.id,
+      updatedAt: iso(-1000),
+    };
+    const luisPush = await sync(ctx.app, luis.token, {
+      cursor: luisView.cursor,
+      deviceId: 'device-luis-0001',
+      changes: { incomes: [newerIncome], transfers: [newerTransfer] },
+    });
+    expect(luisPush.changes.incomes.find((i) => i.id === income.id)).toMatchObject({
+      amountCents: 6000,
+      updatedBy: luis.member.id,
+    });
+    expect(luisPush.changes.transfers.find((t) => t.id === transfer.id)).toMatchObject({
+      amountCents: 2500,
+      fromWalletId: catalog.secondWalletId,
+      toWalletId: catalog.walletId,
+    });
+
+    // Ana edits with older timestamps → rejected, server versions returned.
+    const staleIncome: WireIncome = { ...income, amountCents: 1111, updatedAt: iso(-5000) };
+    const staleTransfer: WireTransfer = { ...transfer, amountCents: 1111, updatedAt: iso(-5000) };
+    const anaPush = await sync(ctx.app, ana.token, {
+      cursor: luisPush.cursor,
+      deviceId: 'device-ana-0001',
+      changes: { incomes: [staleIncome], transfers: [staleTransfer] },
+    });
+    expect(anaPush.changes.incomes.find((i) => i.id === income.id)).toMatchObject({
+      amountCents: 6000,
+      updatedBy: luis.member.id,
+    });
+    expect(anaPush.changes.transfers.find((t) => t.id === transfer.id)).toMatchObject({
+      amountCents: 2500,
+      fromWalletId: catalog.secondWalletId,
+      toWalletId: catalog.walletId,
+    });
+
+    // Ana deletes the income (tombstone) and edits the transfer; Luis pulls both changes.
+    const deletedIncome: WireIncome = {
+      ...newerIncome,
+      deletedAt: iso(5000),
+      updatedAt: iso(5000),
+      updatedBy: ana.member.id,
+    };
+    const freshTransfer: WireTransfer = {
+      ...newerTransfer,
+      amountCents: 3500,
+      updatedAt: iso(5000),
+      updatedBy: ana.member.id,
+    };
+    const delPush = await sync(ctx.app, ana.token, {
+      cursor: anaPush.cursor,
+      deviceId: 'device-ana-0001',
+      changes: { incomes: [deletedIncome], transfers: [freshTransfer] },
+    });
+    expect(delPush.changes.incomes.find((i) => i.id === income.id)?.deletedAt).toBe(deletedIncome.deletedAt);
+    expect(delPush.changes.transfers.find((t) => t.id === transfer.id)?.amountCents).toBe(3500);
+
+    const luisAgain = await sync(ctx.app, luis.token, {
+      cursor: luisPush.cursor,
+      deviceId: 'device-luis-0001',
+    });
+    expect(luisAgain.changes.incomes.find((i) => i.id === income.id)?.deletedAt).toBe(deletedIncome.deletedAt);
+    expect(luisAgain.changes.transfers.find((t) => t.id === transfer.id)?.amountCents).toBe(3500);
+  });
+
+  it('rejects incomes/transfers with invalid references or identical wallets and rolls back', async () => {
+    const goodIncome = makeIncome(ana.member.id, catalog, { updatedAt: iso(-1000) });
+    const badIncome = makeIncome(ana.member.id, catalog, { walletId: randomUUID(), updatedAt: iso(-1000) });
+    const resIncome = await rawSync(ctx.app, ana.token, {
+      cursor: anaSnapshot.cursor,
+      deviceId: 'device-ana-0001',
+      changes: { incomes: [goodIncome, badIncome] },
+    });
+    expect(resIncome.statusCode).toBe(400);
+    expect(resIncome.json<{ code: string }>().code).toBe('referencia_invalida');
+
+    const sameWallet = makeTransfer(ana.member.id, catalog, {
+      toWalletId: catalog.walletId,
+      updatedAt: iso(-1000),
+    });
+    const resSame = await rawSync(ctx.app, ana.token, {
+      cursor: anaSnapshot.cursor,
+      deviceId: 'device-ana-0001',
+      changes: { transfers: [sameWallet] },
+    });
+    expect(resSame.statusCode).toBe(400);
+    expect(resSame.json<{ code: string }>().code).toBe('transferencia_invalida');
+
+    const unknownWallet = makeTransfer(ana.member.id, catalog, {
+      toWalletId: randomUUID(),
+      updatedAt: iso(-1000),
+    });
+    const resUnknown = await rawSync(ctx.app, ana.token, {
+      cursor: anaSnapshot.cursor,
+      deviceId: 'device-ana-0001',
+      changes: { transfers: [unknownWallet] },
+    });
+    expect(resUnknown.statusCode).toBe(400);
+    expect(resUnknown.json<{ code: string }>().code).toBe('referencia_invalida');
+
+    // Nothing from the rolled-back batches was stored.
+    const luisView = await sync(ctx.app, luis.token, {
+      cursor: luisSnapshot.cursor,
+      deviceId: 'device-luis-0001',
+    });
+    expect(luisView.changes.incomes).toEqual([]);
+    expect(luisView.changes.transfers).toEqual([]);
+  });
+
+  it('rejects malformed incomes and transfers', async () => {
+    const badIncomes: Array<Partial<WireIncome>> = [
+      { amountCents: 0 },
+      { amountCents: -10 },
+      { occurredOn: '2026-02-30' },
+      { note: 'x'.repeat(501) },
+    ];
+    for (const patch of badIncomes) {
+      const res = await rawSync(ctx.app, ana.token, {
+        cursor: anaSnapshot.cursor,
+        deviceId: 'device-ana-0001',
+        changes: { incomes: [makeIncome(ana.member.id, catalog, patch)] },
+      });
+      expect(res.statusCode, JSON.stringify(patch)).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('validacion');
+    }
+    const badTransfers: Array<Partial<WireTransfer>> = [
+      { amountCents: 0 },
+      { amountCents: 10.5 },
+      { occurredOn: '29-12-2026' },
+    ];
+    for (const patch of badTransfers) {
+      const res = await rawSync(ctx.app, ana.token, {
+        cursor: anaSnapshot.cursor,
+        deviceId: 'device-ana-0001',
+        changes: { transfers: [makeTransfer(ana.member.id, catalog, patch)] },
+      });
+      expect(res.statusCode, JSON.stringify(patch)).toBe(400);
+      expect(res.json<{ code: string }>().code).toBe('validacion');
+    }
+  });
+
+  it('accepts an offline-created wallet, income and transfer in a single batch', async () => {
+    const now = iso(-1000);
+    const wallet: WireWallet = {
+      id: randomUUID(),
+      name: 'Ahorros',
+      sortOrder: 9,
+      archivedAt: null,
+      initialBalanceCents: 50000,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const income = makeIncome(luis.member.id, catalog, {
+      walletId: wallet.id,
+      amountCents: 7500,
+      occurredOn: '2026-12-15',
+      updatedAt: now,
+    });
+    const transfer = makeTransfer(luis.member.id, catalog, {
+      fromWalletId: catalog.walletId,
+      toWalletId: wallet.id,
+      amountCents: 4000,
+      occurredOn: '2026-12-16',
+      updatedAt: now,
+    });
+    const push = await sync(ctx.app, luis.token, {
+      cursor: luisSnapshot.cursor,
+      deviceId: 'device-luis-0001',
+      changes: { wallets: [wallet], incomes: [income], transfers: [transfer] },
+    });
+    expect(push.changes.wallets.find((w) => w.id === wallet.id)).toMatchObject({
+      name: 'Ahorros',
+      initialBalanceCents: 50000,
+    });
+    expect(push.changes.incomes.find((i) => i.id === income.id)).toMatchObject({
+      walletId: wallet.id,
+      amountCents: 7500,
+    });
+    expect(push.changes.transfers.find((t) => t.id === transfer.id)).toMatchObject({
+      fromWalletId: catalog.walletId,
+      toWalletId: wallet.id,
+      amountCents: 4000,
+    });
+
+    const anaView = await sync(ctx.app, ana.token, {
+      cursor: anaSnapshot.cursor,
+      deviceId: 'device-ana-0001',
+    });
+    expect(anaView.changes.wallets.some((w) => w.id === wallet.id)).toBe(true);
+    expect(anaView.changes.incomes.some((i) => i.id === income.id)).toBe(true);
+    expect(anaView.changes.transfers.some((t) => t.id === transfer.id)).toBe(true);
   });
 });

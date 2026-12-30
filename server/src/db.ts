@@ -4,7 +4,7 @@ import Database from 'better-sqlite3';
 
 export type DB = Database.Database;
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   `
   CREATE TABLE meta (
     key TEXT PRIMARY KEY,
@@ -85,11 +85,71 @@ const MIGRATIONS: string[] = [
   CREATE INDEX idx_subcategories_seq ON subcategories(seq);
   CREATE INDEX idx_wallets_seq ON wallets(seq);
   `,
+  `
+  -- v2: wallets get an opening balance; incomes and transfers move money between wallets.
+  ALTER TABLE wallets ADD COLUMN initial_balance_cents INTEGER NOT NULL DEFAULT 0;
+
+  CREATE TABLE incomes (
+    id TEXT PRIMARY KEY,
+    amount_cents INTEGER NOT NULL,
+    wallet_id TEXT NOT NULL REFERENCES wallets(id),
+    occurred_on TEXT NOT NULL,
+    note TEXT,
+    created_by TEXT NOT NULL REFERENCES members(id),
+    updated_by TEXT NOT NULL REFERENCES members(id),
+    device_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT,
+    seq INTEGER NOT NULL
+  );
+  CREATE INDEX idx_incomes_seq ON incomes(seq);
+  CREATE INDEX idx_incomes_wallet ON incomes(wallet_id);
+  CREATE INDEX idx_incomes_occurred_on ON incomes(occurred_on);
+
+  CREATE TABLE transfers (
+    id TEXT PRIMARY KEY,
+    amount_cents INTEGER NOT NULL,
+    from_wallet_id TEXT NOT NULL REFERENCES wallets(id),
+    to_wallet_id TEXT NOT NULL REFERENCES wallets(id),
+    occurred_on TEXT NOT NULL,
+    note TEXT,
+    created_by TEXT NOT NULL REFERENCES members(id),
+    updated_by TEXT NOT NULL REFERENCES members(id),
+    device_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT,
+    seq INTEGER NOT NULL,
+    CHECK (from_wallet_id <> to_wallet_id)
+  );
+  CREATE INDEX idx_transfers_seq ON transfers(seq);
+  CREATE INDEX idx_transfers_from ON transfers(from_wallet_id);
+  CREATE INDEX idx_transfers_to ON transfers(to_wallet_id);
+  CREATE INDEX idx_transfers_occurred_on ON transfers(occurred_on);
+  `,
 ];
+
+/** Current SQLite file name inside DATA_DIR. */
+export const DB_FILE = 'contas.db';
+/** File name used by v1 deployments; adopted automatically when present. */
+export const LEGACY_DB_FILE = 'cartostracker.db';
 
 export function openDatabase(dataDir: string): DB {
   fs.mkdirSync(dataDir, { recursive: true });
-  const db = new Database(path.join(dataDir, 'cartostracker.db'));
+  const dbPath = path.join(dataDir, DB_FILE);
+  const legacyPath = path.join(dataDir, LEGACY_DB_FILE);
+
+  // v1 deployments stored everything in cartostracker.db. Adopt that file in place (together
+  // with its WAL side files) so upgrading to Contas keeps the existing household and data.
+  if (!fs.existsSync(dbPath) && fs.existsSync(legacyPath)) {
+    fs.renameSync(legacyPath, dbPath);
+    for (const suffix of ['-wal', '-shm']) {
+      if (fs.existsSync(`${legacyPath}${suffix}`)) fs.renameSync(`${legacyPath}${suffix}`, `${dbPath}${suffix}`);
+    }
+  }
+
+  const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');

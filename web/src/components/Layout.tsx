@@ -1,9 +1,10 @@
 import { NavLink, Outlet, Link } from 'react-router-dom';
-import { ChartColumn, House, Plus, Settings } from 'lucide-react';
+import { ChartColumn, House, Plus, Settings, Wallet } from 'lucide-react';
 import { cx } from './ui';
 
 const tabs = [
   { to: '/', label: 'Resumen', icon: House, end: true },
+  { to: '/carteras', label: 'Carteras', icon: Wallet, end: false },
   { to: '/analisis', label: 'Análisis', icon: ChartColumn, end: false },
   { to: '/ajustes', label: 'Ajustes', icon: Settings, end: false },
 ];
@@ -29,7 +30,7 @@ export function AppLayout() {
       </div>
 
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto grid w-full max-w-md grid-cols-3 px-2 pb-[env(safe-area-inset-bottom)]">
+        <div className="mx-auto grid w-full max-w-md grid-cols-4 px-2 pb-[env(safe-area-inset-bottom)]">
           {tabs.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}

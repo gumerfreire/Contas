@@ -1,8 +1,9 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, Trash2 } from 'lucide-react';
-import { LIMITS } from '@cartostracker/shared';
+import { LIMITS } from '@contas/shared';
+import { Chip, byOrder, smallChipClass } from '../components/Chip';
 import { Button, ConfirmDialog, Spinner, cx, inputClass } from '../components/ui';
 import {
   db,
@@ -34,43 +35,6 @@ interface FormData {
 
 const sectionClass = 'rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm';
 const sectionTitleClass = 'text-xs font-bold uppercase tracking-wider text-slate-500';
-
-function Chip({
-  selected,
-  onClick,
-  children,
-}: {
-  selected: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={selected}
-      className={cx(
-        'rounded-xl border px-3 py-2 text-sm font-semibold transition active:scale-[0.97]',
-        selected
-          ? 'border-teal-700 bg-teal-700 text-white shadow-sm'
-          : 'border-slate-200 bg-slate-50 text-slate-700 active:bg-slate-100',
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-function smallChipClass(selected: boolean): string {
-  return cx(
-    'rounded-lg px-2.5 py-1 text-xs font-semibold transition',
-    selected ? 'bg-teal-700 text-white' : 'bg-slate-100 text-slate-600 active:bg-slate-200',
-  );
-}
-
-function byOrder(a: { sortOrder: number; name: string }, b: { sortOrder: number; name: string }): number {
-  return a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'es');
-}
 
 export default function ExpenseFormPage() {
   const { id } = useParams<{ id: string }>();

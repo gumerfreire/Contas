@@ -18,7 +18,7 @@ import {
   type StatusResponse,
   type SyncResponse,
   type WireMember,
-} from '@cartostracker/shared';
+} from '@contas/shared';
 import { getMeta, nextSeq, openDatabase, setMeta, type DB } from './db.js';
 import { ApiError } from './errors.js';
 import { generateToken, hashPin, hashToken, PinAttemptLimiter, verifyPin } from './auth.js';

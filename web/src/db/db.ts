@@ -2,16 +2,24 @@ import Dexie, { type Table } from 'dexie';
 import type {
   WireCategory,
   WireExpense,
+  WireIncome,
   WireMember,
   WireSubcategory,
+  WireTransfer,
   WireWallet,
-} from '@cartostracker/shared';
+} from '@contas/shared';
 
 /**
  * Local mirror of the server tables. `_dirty: 1` marks a row with local changes that still
  * have to be pushed; the sync engine clears the flag once the server has the same version.
  */
 export interface LocalExpense extends WireExpense {
+  _dirty: 0 | 1;
+}
+export interface LocalIncome extends WireIncome {
+  _dirty: 0 | 1;
+}
+export interface LocalTransfer extends WireTransfer {
   _dirty: 0 | 1;
 }
 export interface LocalCategory extends WireCategory {
@@ -33,10 +41,17 @@ export interface MetaRow {
 
 export type CatalogRow = LocalCategory | LocalSubcategory | LocalWallet;
 
+/**
+ * On-device IndexedDB name. It is intentionally kept as 'cartostracker' from v1 so phones that
+ * installed the PWA keep their local data when the app updates to Contas (the name is internal
+ * and not visible to users).
+ */
 export const DB_NAME = 'cartostracker';
 
 export class CartoDB extends Dexie {
   expenses!: Table<LocalExpense, string>;
+  incomes!: Table<LocalIncome, string>;
+  transfers!: Table<LocalTransfer, string>;
   categories!: Table<LocalCategory, string>;
   subcategories!: Table<LocalSubcategory, string>;
   wallets!: Table<LocalWallet, string>;
@@ -53,6 +68,27 @@ export class CartoDB extends Dexie {
       members: 'id, nameKey, _dirty',
       meta: 'key',
     });
+    // v2 (Contas): wallets get an opening balance; incomes and transfers are new synced tables.
+    this.version(2)
+      .stores({
+        expenses: 'id, spentOn, categoryId, walletId, createdBy, _dirty, updatedAt',
+        categories: 'id, _dirty',
+        subcategories: 'id, categoryId, _dirty',
+        wallets: 'id, _dirty',
+        members: 'id, nameKey, _dirty',
+        incomes: 'id, occurredOn, walletId, _dirty, updatedAt',
+        transfers: 'id, occurredOn, fromWalletId, toWalletId, _dirty, updatedAt',
+        meta: 'key',
+      })
+      .upgrade(async (tx) => {
+        // Existing wallets start with a 0,00 € opening balance.
+        await tx
+          .table('wallets')
+          .toCollection()
+          .modify((wallet: { initialBalanceCents?: number }) => {
+            if (typeof wallet.initialBalanceCents !== 'number') wallet.initialBalanceCents = 0;
+          });
+      });
   }
 }
 

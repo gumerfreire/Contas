@@ -1,4 +1,4 @@
-import { LIMITS } from '@cartostracker/shared';
+import { LIMITS } from '@contas/shared';
 
 const eurFormatter = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
 
@@ -7,18 +7,35 @@ export function formatEUR(cents: number): string {
   return eurFormatter.format(cents / 100);
 }
 
-/** 2350 → "23,50" (for prefilling the amount input) */
+/** 2350 → "23,50" (for prefilling the amount input; negatives keep their minus sign) */
 export function formatAmountInput(cents: number): string {
   return (cents / 100).toFixed(2).replace('.', ',');
 }
 
-/**
- * Parses a user-typed amount ("12,50", "12.50", "1.234,56", "12") into integer cents.
- * Returns null for anything that is not a positive amount with at most two decimals.
- */
-export function parseAmountToCents(raw: string): number | null {
+/** 2350 → "+23,50 €", -2350 → "−23,50 €", 0 → "0,00 €" (signed display for balances and movements). */
+export function formatSignedEUR(cents: number): string {
+  if (cents === 0) return formatEUR(0);
+  return `${cents > 0 ? '+' : '−'}${formatEUR(Math.abs(cents))}`;
+}
+
+interface ParsedAmount {
+  sign: 1 | -1;
+  magnitudeCents: number;
+}
+
+/** Parses an optional sign plus a Spanish/plain decimal amount into sign and integer cents. */
+function parseAmountMagnitude(raw: string): ParsedAmount | null {
   let value = raw.trim().replace(/[\s€]/g, '');
   if (!value) return null;
+
+  let sign: 1 | -1 = 1;
+  if (value.startsWith('-') || value.startsWith('−')) {
+    sign = -1;
+    value = value.slice(1);
+  } else if (value.startsWith('+')) {
+    value = value.slice(1);
+  }
+  if (!value || /[+\-−]/.test(value)) return null;
 
   const lastComma = value.lastIndexOf(',');
   const lastDot = value.lastIndexOf('.');
@@ -33,9 +50,30 @@ export function parseAmountToCents(raw: string): number | null {
   if (!/^\d+(\.\d{1,2})?$/.test(value)) return null;
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return null;
-  const cents = Math.round(parsed * 100);
-  if (cents <= 0 || cents > LIMITS.amountMaxCents) return null;
-  return cents;
+  const magnitudeCents = Math.round(parsed * 100);
+  if (magnitudeCents > LIMITS.amountMaxCents) return null;
+  return { sign, magnitudeCents };
+}
+
+/**
+ * Parses a user-typed amount ("12,50", "12.50", "1.234,56", "12") into integer cents.
+ * Returns null for anything that is not a positive amount with at most two decimals.
+ */
+export function parseAmountToCents(raw: string): number | null {
+  const parsed = parseAmountMagnitude(raw);
+  if (!parsed || parsed.sign === -1 || parsed.magnitudeCents <= 0) return null;
+  return parsed.magnitudeCents;
+}
+
+/**
+ * Parses a signed amount for wallet opening balances: allows 0 and negatives
+ * ("0", "-50,00", "1.234,56"). Returns null for malformed input.
+ */
+export function parseSignedAmountToCents(raw: string): number | null {
+  const parsed = parseAmountMagnitude(raw);
+  if (!parsed) return null;
+  if (parsed.magnitudeCents === 0) return 0;
+  return parsed.sign * parsed.magnitudeCents;
 }
 
 function pad2(value: number): string {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-export const APP_NAME = 'Cartostracker';
-export const APP_VERSION = '1.0.0';
+export const APP_NAME = 'Contas';
+export const APP_VERSION = '2.0.0';
 export const CURRENCY = 'EUR';
 
 export const LIMITS = {
@@ -56,6 +56,9 @@ export const pinSchema = z
   .max(LIMITS.pinMax, `El PIN no puede superar ${LIMITS.pinMax} caracteres`);
 export const deviceIdSchema = z.string().min(8).max(64);
 
+const amountCentsSchema = z.number().int().positive().max(LIMITS.amountMaxCents);
+const noteSchema = z.string().max(LIMITS.noteMax).nullable();
+
 /* -------------------------------------------------------------------------- */
 /*                              Syncable entities                             */
 /* -------------------------------------------------------------------------- */
@@ -92,18 +95,51 @@ export const walletSchema = z.object({
   name: catalogNameSchema,
   sortOrder: z.number().int().min(0),
   archivedAt: isoDateTimeSchema.nullable(),
+  /** Opening balance of the wallet in cents. May be negative (e.g. a credit card in debt). */
+  initialBalanceCents: z.number().int().min(-LIMITS.amountMaxCents).max(LIMITS.amountMaxCents),
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
 });
 
 export const expenseSchema = z.object({
   id: idSchema,
-  amountCents: z.number().int().positive().max(LIMITS.amountMaxCents),
+  amountCents: amountCentsSchema,
   categoryId: idSchema,
   subcategoryId: idSchema,
   walletId: idSchema,
   spentOn: dateOnlySchema,
-  note: z.string().max(LIMITS.noteMax).nullable(),
+  note: noteSchema,
+  createdBy: idSchema,
+  updatedBy: idSchema,
+  deviceId: z.string().min(1).max(64),
+  createdAt: isoDateTimeSchema,
+  updatedAt: isoDateTimeSchema,
+  deletedAt: isoDateTimeSchema.nullable(),
+});
+
+/** Money added to a wallet (salary, refunds…). Not part of the expense statistics. */
+export const incomeSchema = z.object({
+  id: idSchema,
+  amountCents: amountCentsSchema,
+  walletId: idSchema,
+  occurredOn: dateOnlySchema,
+  note: noteSchema,
+  createdBy: idSchema,
+  updatedBy: idSchema,
+  deviceId: z.string().min(1).max(64),
+  createdAt: isoDateTimeSchema,
+  updatedAt: isoDateTimeSchema,
+  deletedAt: isoDateTimeSchema.nullable(),
+});
+
+/** Money moved between two wallets. Neutral for the total balance; wallets must differ. */
+export const transferSchema = z.object({
+  id: idSchema,
+  amountCents: amountCentsSchema,
+  fromWalletId: idSchema,
+  toWalletId: idSchema,
+  occurredOn: dateOnlySchema,
+  note: noteSchema,
   createdBy: idSchema,
   updatedBy: idSchema,
   deviceId: z.string().min(1).max(64),
@@ -117,8 +153,10 @@ export type WireCategory = z.infer<typeof categorySchema>;
 export type WireSubcategory = z.infer<typeof subcategorySchema>;
 export type WireWallet = z.infer<typeof walletSchema>;
 export type WireExpense = z.infer<typeof expenseSchema>;
+export type WireIncome = z.infer<typeof incomeSchema>;
+export type WireTransfer = z.infer<typeof transferSchema>;
 
-/** Catalog rows (categories, subcategories, wallets) share the same shape as categories. */
+/** Catalog rows (categories, subcategories) share the same shape as categories. */
 export type WireCatalogItem = WireCategory;
 
 /* -------------------------------------------------------------------------- */
@@ -131,6 +169,8 @@ export const syncChangesSchema = z.object({
   subcategories: z.array(subcategorySchema).max(5000).optional(),
   wallets: z.array(walletSchema).max(1000).optional(),
   expenses: z.array(expenseSchema).max(LIMITS.maxBatchRows).optional(),
+  incomes: z.array(incomeSchema).max(LIMITS.maxBatchRows).optional(),
+  transfers: z.array(transferSchema).max(LIMITS.maxBatchRows).optional(),
 });
 
 export const syncRequestSchema = z.object({
@@ -153,6 +193,8 @@ export interface SyncResponse {
     subcategories: WireSubcategory[];
     wallets: WireWallet[];
     expenses: WireExpense[];
+    incomes: WireIncome[];
+    transfers: WireTransfer[];
   };
 }
 

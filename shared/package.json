@@ -1,6 +1,6 @@
 {
-  "name": "@cartostracker/shared",
-  "version": "1.0.0",
+  "name": "@contas/shared",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",

@@ -8,7 +8,7 @@ import type {
   StatusResponse,
   SyncRequest,
   SyncResponse,
-} from '@cartostracker/shared';
+} from '@contas/shared';
 
 export class ApiError extends Error {
   readonly status: number;

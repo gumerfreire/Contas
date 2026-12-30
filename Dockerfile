@@ -17,9 +17,9 @@ RUN npm ci --no-audit --no-fund --ignore-scripts
 COPY shared ./shared
 COPY server ./server
 COPY web ./web
-RUN npm run build -w @cartostracker/shared \
- && npm run build -w @cartostracker/server \
- && npm run build -w @cartostracker/web
+RUN npm run build -w @contas/shared \
+ && npm run build -w @contas/server \
+ && npm run build -w @contas/web
 
 # ---------------------------------------------------------------------------
 # 2. Production dependencies: only the server workspace (+ shared)
@@ -34,7 +34,7 @@ COPY web/package.json ./web/
 # better-sqlite3 ships prebuilt binaries for linux-x64/arm64, so no native build
 # toolchain is needed as long as install scripts are skipped here.
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
-      --workspace @cartostracker/server --include-workspace-root=false
+      --workspace @contas/server --include-workspace-root=false
 
 # ---------------------------------------------------------------------------
 # 3. Runtime: API + built PWA, SQLite on /app/data, CSV snapshots on /app/exports

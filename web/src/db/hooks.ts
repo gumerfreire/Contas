@@ -5,8 +5,11 @@ import {
   db,
   getMeta,
   type LocalCategory,
+  type LocalExpense,
+  type LocalIncome,
   type LocalMember,
   type LocalSubcategory,
+  type LocalTransfer,
   type LocalWallet,
 } from './db';
 
@@ -46,6 +49,34 @@ export function useCatalog(): CatalogData | undefined {
 
 export function useExpenses() {
   return useLiveQuery(() => db.expenses.toArray(), []);
+}
+
+export function useIncomes() {
+  return useLiveQuery(() => db.incomes.toArray(), []);
+}
+
+export function useTransfers() {
+  return useLiveQuery(() => db.transfers.toArray(), []);
+}
+
+export interface WalletData {
+  wallets: LocalWallet[];
+  expenses: LocalExpense[];
+  incomes: LocalIncome[];
+  transfers: LocalTransfer[];
+}
+
+/** Everything needed to compute wallet balances and movements. */
+export function useWalletData(): WalletData | undefined {
+  return useLiveQuery(async (): Promise<WalletData> => {
+    const [wallets, expenses, incomes, transfers] = await Promise.all([
+      db.wallets.toArray(),
+      db.expenses.toArray(),
+      db.incomes.toArray(),
+      db.transfers.toArray(),
+    ]);
+    return { wallets, expenses, incomes, transfers };
+  }, []);
 }
 
 export function useSyncState(): SyncState {

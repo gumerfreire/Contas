@@ -93,8 +93,8 @@ export default function OnboardingPage() {
           <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-teal-700 text-white shadow-lg shadow-teal-900/20">
             <Wallet size={34} aria-hidden />
           </div>
-          <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-slate-900">Cartostracker</h1>
-          <p className="mt-1 text-sm text-slate-500">Gastos compartidos del hogar</p>
+          <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-slate-900">Contas</h1>
+          <p className="mt-1 text-sm text-slate-500">Gastos y carteras del hogar</p>
         </div>
 
         <div className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm">

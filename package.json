@@ -1,9 +1,9 @@
 {
-  "name": "cartostracker",
-  "version": "1.0.0",
+  "name": "contas",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Gastos compartidos del hogar: PWA offline-first y sincronización con servidor propio.",
+  "description": "Gastos y carteras compartidas del hogar: PWA offline-first y sincronización con servidor propio.",
   "engines": {
     "node": ">=22"
   },
@@ -13,13 +13,13 @@
     "web"
   ],
   "scripts": {
-    "build": "npm run build -w @cartostracker/shared && npm run build -w @cartostracker/server && npm run build -w @cartostracker/web",
-    "dev:server": "npm run build -w @cartostracker/shared && npm run dev -w @cartostracker/server",
-    "dev:web": "npm run build -w @cartostracker/shared && npm run dev -w @cartostracker/web",
-    "start": "npm run start -w @cartostracker/server",
-    "test": "npm run build -w @cartostracker/shared && npm run test -w @cartostracker/server && npm run test -w @cartostracker/web",
+    "build": "npm run build -w @contas/shared && npm run build -w @contas/server && npm run build -w @contas/web",
+    "dev:server": "npm run build -w @contas/shared && npm run dev -w @contas/server",
+    "dev:web": "npm run build -w @contas/shared && npm run dev -w @contas/web",
+    "start": "npm run start -w @contas/server",
+    "test": "npm run build -w @contas/shared && npm run test -w @contas/server && npm run test -w @contas/web",
     "test:e2e": "npm run build && node e2e/run.mjs",
-    "typecheck": "npm run build -w @cartostracker/shared && npm run typecheck -w @cartostracker/shared && npm run typecheck -w @cartostracker/server && npm run typecheck -w @cartostracker/web",
+    "typecheck": "npm run build -w @contas/shared && npm run typecheck -w @contas/shared && npm run typecheck -w @contas/server && npm run typecheck -w @contas/web",
     "icons": "node scripts/generate-icons.mjs"
   },
   "devDependencies": {
