@@ -125,8 +125,8 @@ cd contas
 # 2. Build the image and start the container (creates ./data and ./exports on the host)
 docker compose up -d --build
 
-# 3. Check it is alive
-curl http://127.0.0.1:3000/api/health      # {"ok":true}
+# 3. Check it is alive (loopback-only port published by compose)
+curl http://127.0.0.1:3010/api/health      # {"ok":true}
 ```
 
 A fresh checkout contains no data: `data/` (empty SQLite database `contas.db`) and `exports/`
@@ -143,7 +143,10 @@ with `OCI runtime create failed ... executable file not found in $PATH`). Contas
 
 - Deploy the new code the usual way (`git pull && docker compose up -d --build`) keeping the
   same `./data` and `./exports` volumes. The old container name was `cartostracker`; the new one
-  is `contas`.
+  is `contas`, and the loopback debugging port is now `127.0.0.1:3010:3000` (it was `3000`). If
+  you used `tailscale serve ... http://127.0.0.1:3000`, either point it to `3010` or let
+  TSDProxy publish `https://contas.<your-tailnet>.ts.net` with the labels now in the compose
+  file.
 - On startup the server looks for `data/contas.db` and, if it does not exist but the v1 file
   `data/cartostracker.db` does, renames it (with its `-wal`/`-shm` files) to `contas.db` and
   migrates the schema to v2. Existing wallets start with a `0,00 €` opening balance and no
@@ -166,11 +169,16 @@ plain Docker commands:
 docker build -t contas:latest .
 
 docker run -d --name contas --restart unless-stopped \
-  -p 127.0.0.1:3000:3000 \
+  -p 127.0.0.1:3010:3000 \
   -v "$PWD/data:/app/data" -v "$PWD/exports:/app/exports" \
   -e TZ=Europe/Madrid contas:latest
 # add `--runtime runc` only if your daemon's default runtime is not runc (see the note above)
 ```
+
+(The compose file also adds the TSDProxy labels and the shared `tsdproxy` network; with plain
+`docker run` add
+`--label tsdproxy.enable=true --label tsdproxy.name=contas --label tsdproxy.port.1=443/https:3000/http --network tsdproxy`
+if you want TSDProxy to publish it.)
 
 The only things that must persist outside the container are the two volumes: `./data` (SQLite
 database) and `./exports` (CSV snapshots and backups). Everything else lives in the image.
@@ -182,20 +190,108 @@ server only pulls it: run
 then in `docker-compose.yml` replace `build: .` with
 `image: ghcr.io/<your-user>/contas:latest` (the `runtime: runc` line stays).
 
-The container publishes `127.0.0.1:3000` only, so it is not reachable from outside the server
-until you put your HTTPS proxy in front of it. With Tailscale, for example:
+### Ports
+
+- **Inside the container** the app always listens on **3000** (`PORT=3000` in the image and in
+  the `tsdproxy.port.1` label). You don't need to change it to avoid clashes with other apps:
+  each container has its own network namespace, so several services can listen on 3000 inside
+  their containers at the same time.
+- **On the host**, compose publishes it only on loopback as `127.0.0.1:3010:3000` — for local
+  checks (`curl http://127.0.0.1:3010/api/health`). Only the host side (`3010`) needs to be
+  unique on the machine and you can change it freely (e.g. `127.0.0.1:3100:3000`); TSDProxy
+  does not use this mapping.
+
+### HTTPS with TSDProxy (recommended)
+
+`docker-compose.yml` already carries the TSDProxy labels and joins a shared network:
+
+```yaml
+labels:
+  tsdproxy.enable: 'true'
+  tsdproxy.name: 'contas'
+  tsdproxy.port.1: '443/https:3000/http'
+networks:
+  - default
+  - tsdproxy
+```
+
+With TSDProxy running, the app is published as **https://contas.<your-tailnet>.ts.net** (valid
+certificate, tailnet-only). TSDProxy runs as its own container with access to the Docker socket;
+it only needs a network path to Contas on port 3000:
+
+1. **Shared network (what the compose file expects).** The first `docker compose up` creates a
+   Docker network called `tsdproxy`. Attach TSDProxy to it — either add it to the TSDProxy
+   compose file:
+
+   ```yaml
+   services:
+     tsdproxy:
+       image: almeidapaulopt/tsdproxy:2
+       volumes:
+         - /var/run/docker.sock:/var/run/docker.sock
+         - tsdproxy-data:/data
+         - ./config:/config
+       ports:
+         - '127.0.0.1:8080:8080'
+       extra_hosts:
+         - 'host.docker.internal:host-gateway'
+       restart: unless-stopped
+       networks:
+         - default
+         - tsdproxy
+
+   networks:
+     tsdproxy:
+       external: true
+
+   volumes:
+     tsdproxy-data:
+   ```
+
+   or, if TSDProxy is already running: `docker network connect tsdproxy <tsdproxy-container>`.
+
+   And in TSDProxy's `./config/tsdproxy.yaml`, make auto-detection prefer the container's
+   internal IP (the key setting for a shared network):
+
+   ```yaml
+   docker:
+     local:
+       host: unix:///var/run/docker.sock
+       targetHostname: host.docker.internal
+       tryDockerInternalNetwork: true
+       defaultProxyProvider: default
+   ```
+
+   TSDProxy then reaches `http://<contas-container-ip>:3000` directly; the loopback port
+   `3010` is not involved.
+
+2. **Default TSDProxy mode (host gateway), without a shared network.** TSDProxy reaches
+   containers through `host.docker.internal:<published host port>`, so a loopback-only mapping
+   does not work: publish the app on an interface the Docker gateway can reach (for example
+   change the mapping to `'3010:3000'`) and keep `targetHostname: host.docker.internal` with
+   `extra_hosts: host.docker.internal:host-gateway` on the TSDProxy container. Plain HTTP is
+   then also reachable on the other host interfaces at port 3010.
+
+Restart TSDProxy after changing its config, run `docker compose up -d` for Contas, and the new
+machine should appear in the TSDProxy dashboard (authenticate it the first time, or configure
+an auth key/OAuth in TSDProxy). Its address is `https://contas.<your-tailnet>.ts.net`.
+
+### Alternative: Tailscale Serve on the host
+
+If you prefer the host's own Tailscale client instead of TSDProxy:
 
 ```bash
-tailscale serve --bg --https=443 http://127.0.0.1:3000
+tailscale serve --bg --https=443 http://127.0.0.1:3010
 tailscale serve status                      # shows the https://<machine>.<tailnet>.ts.net URL
 ```
 
-Open that URL on a phone signed into the same tailnet, in Chrome.
+(The TSDProxy labels are harmless when TSDProxy is not running.)
 
 ### Installing on Android
 
 1. Connect the phone to Tailscale (needed the first time, and whenever the phone is away from
-   home) and open the app URL in Chrome.
+   home) and open the app URL in Chrome (`https://contas.<your-tailnet>.ts.net` with TSDProxy, or
+   `https://<machine>.<your-tailnet>.ts.net` with Tailscale Serve).
 2. Install it: **Ajustes → Instalar Contas** if the button appears, or Chrome menu **⋮ →
    Instalar aplicación / Añadir a pantalla de inicio**.
 3. First phone: "Crea vuestro hogar" with your name and a household PIN (4+ characters).
@@ -243,7 +339,7 @@ copy a backup over `data/contas.db` (removing `-wal`/`-shm` files) and start it 
 
 | Variable | Default in the image | Purpose |
 |---|---|---|
-| `PORT` | `3000` | HTTP port inside the container |
+| `PORT` | `3000` | HTTP port inside the container (the target of the `tsdproxy.port.1` label) |
 | `HOST` | `0.0.0.0` | Bind address inside the container |
 | `DATA_DIR` | `/app/data` | SQLite location |
 | `EXPORTS_DIR` | `/app/exports` | CSV snapshots and backups location |

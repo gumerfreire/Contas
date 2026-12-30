@@ -10,15 +10,31 @@ services:
     # start unless the runtime is pinned. Contas needs no GPU.
     runtime: runc
     ports:
-      # Bound to the server's loopback only. Put your HTTPS terminator in front
-      # (for example `tailscale serve --bg --https=443 http://127.0.0.1:3000`).
-      - '127.0.0.1:3000:3000'
-      # To try it from other machines on the LAN over plain HTTP instead, comment
-      # the line above and uncomment this one (no PWA install / offline launch over HTTP):
-      # - '3000:3000'
+      # Loopback only, for local checks (curl http://127.0.0.1:3010/api/health) or
+      # `tailscale serve`. The app always listens on 3000 inside the container; only
+      # this host-side port changes if 3010 is already taken. TSDProxy does not use
+      # this mapping: it connects to the container on port 3000 over the shared
+      # `tsdproxy` network below.
+      - '127.0.0.1:3010:3000'
+    labels:
+      # HTTPS for the app through TSDProxy: https://contas.<your-tailnet>.ts.net
+      tsdproxy.enable: 'true'
+      tsdproxy.name: 'contas'
+      # HTTPS 443 on the TSDProxy Tailscale node -> HTTP port 3000 inside this container
+      tsdproxy.port.1: '443/https:3000/http'
     environment:
       # Used for the daily SQLite backup file name. Change it if you are not in Spain.
       TZ: ${TZ:-Europe/Madrid}
     volumes:
       - ./data:/app/data
       - ./exports:/app/exports
+    networks:
+      - default
+      - tsdproxy
+
+networks:
+  # Network shared with the TSDProxy container so it can reach Contas directly on
+  # port 3000 (no published host port needed). It is created on the first
+  # `docker compose up`; attach TSDProxy to it (see README > HTTPS with TSDProxy).
+  tsdproxy:
+    name: tsdproxy
