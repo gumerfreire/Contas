@@ -15,7 +15,7 @@ services:
       # this host-side port changes if 3010 is already taken. TSDProxy does not use
       # this mapping: it connects to the container on port 3000 over the shared
       # `tsdproxy` network below.
-      - '127.0.0.1:3010:3000'
+      - '3010:3000'
     labels:
       # HTTPS for the app through TSDProxy: https://contas.<your-tailnet>.ts.net
       tsdproxy.enable: 'true'
